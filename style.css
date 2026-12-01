@@ -75,3 +75,12 @@ dialog {box-sizing:border-box;width:min(460px,94vw);max-width:none;max-height:90
   .wordmark {font-size:22px}
   .theme-buttons {grid-column:1/-1;margin:0;padding:0}
 }
+
+#manage-chats {grid-column:1/-1;flex:none;margin:8px 0;border:1px solid var(--line);border-radius:8px}
+#manage-chats summary {cursor:pointer;padding:6px 10px;font-size:13px}
+#manage-chats summary:focus-visible {outline:2px solid var(--accent);outline-offset:3px}
+#manage-chats button {display:block;width:100%;text-align:left;padding:6px 10px;font-size:13px}
+#manage-chats button:hover {background:var(--paper)}
+#manage-status {margin:6px 10px;font-size:13px}
+#restore-error {border-inline-start:3px solid var(--accent);padding-inline-start:10px}
+#confirm-restore {background:var(--accent);color:var(--paper);font-weight:650}
