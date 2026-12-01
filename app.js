@@ -150,22 +150,77 @@ function updateComposer(recipients) {
     recipients.length === models.length ? "Ask all 3" : "Ask " + recipients.join(" + ");
 }
 
-function render() {
+const chatSearch = $("#chat-search");
+const threadList = $("#threads");
+
+function messageExcerpt(content, match) {
+  const start = Math.max(0, match.index - 32);
+  const end = Math.min(content.length, match.index + Math.min(match[0].length, 72) + 32);
+  return (start ? "…" : "") + content.slice(start, end).replace(/\s+/g, " ").trim() +
+    (end < content.length ? "…" : "");
+}
+
+function openThread(id, messageIndex, fromSearch) {
+  if (pending) return;
+  workspace.active = id;
+  save();
+  note();
+  render(messageIndex);
+  if (fromSearch && messageIndex === undefined) $("#breadcrumb").focus({preventScroll: true});
+}
+
+function renderThreads() {
+  const query = chatSearch.value.trim();
+  const matchQuery = query ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu") : null;
+  const results = document.createDocumentFragment();
+
+  function addResult(thread, messageIndex, excerpt) {
+    const button = document.createElement("button");
+    button.textContent = thread.title;
+    button.title = thread.title;
+    if (excerpt !== undefined) {
+      const preview = document.createElement("span");
+      preview.className = "search-excerpt";
+      preview.textContent = excerpt;
+      button.append(preview);
+    } else {
+      button.setAttribute("aria-current", String(thread.id === workspace.active));
+    }
+    button.disabled = pending;
+    button.onclick = () => openThread(thread.id, messageIndex, Boolean(matchQuery));
+    results.append(button);
+  }
+
+  for (const thread of workspace.threads) {
+    if (!matchQuery || matchQuery.test(thread.title)) addResult(thread);
+    if (!matchQuery) continue;
+    thread.messages.forEach((message, index) => {
+      const match = matchQuery.exec(message.content);
+      if (match) addResult(thread, index, messageExcerpt(message.content, match));
+    });
+  }
+
+  const count = results.childElementCount;
+  $("#search-status").textContent = !matchQuery ? "" : !count ? "No chats or messages match." :
+    count === 1 ? "1 match" : count + " matches";
+  threadList.setAttribute("aria-label", matchQuery ? "Chat search results" : "Saved conversations");
+  threadList.replaceChildren(results);
+}
+
+chatSearch.oninput = () => {
+  renderThreads();
+  threadList.scrollTop = 0;
+};
+
+function render(messageIndex) {
   const thread = activeThread();
   $("#breadcrumb").textContent = thread.title;
   updateComposer(thread.recipients);
   input.value = thread.draft || "";
   $("#welcome").hidden = thread.messages.length > 0;
-  $("#threads").replaceChildren(...workspace.threads.map(item => {
-    const button = document.createElement("button");
-    button.textContent = item.title;
-    button.title = item.title;
-    button.setAttribute("aria-current", String(item.id === thread.id));
-    button.disabled = pending;
-    button.onclick = () => { workspace.active = item.id; save(); note(); render(); };
-    return button;
-  }));
-  $("#log").replaceChildren(...thread.messages.map(message => {
+  renderThreads();
+  const log = $("#log");
+  log.replaceChildren(...thread.messages.map(message => {
     const user = message.role === "user";
     const name = user ? "You" : message.author;
     const article = document.createElement("article");
@@ -186,7 +241,16 @@ function render() {
     article.append(avatar, body);
     return article;
   }));
-  $("#scroll").scrollTop = $("#scroll").scrollHeight;
+  const scroll = $("#scroll");
+  const target = log.children[messageIndex];
+  if (target) {
+    target.tabIndex = -1;
+    target.classList.add("search-target");
+    scroll.scrollTop += target.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 10;
+    target.focus({preventScroll: true});
+  } else {
+    scroll.scrollTop = scroll.scrollHeight;
+  }
   $("#rename-thread").disabled = pending || !storageEnabled;
   $("#delete-thread").disabled = pending || !storageEnabled;
   $("#new").disabled = pending;

@@ -5,7 +5,10 @@ try {
 } catch { /* Use the default theme when browser storage is unavailable. */ }
 </script><link rel="icon" href="/Ghostlight.ico" type="image/vnd.microsoft.icon"><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script></head>
 <body><aside><header><img class="logo" src="/ghostlight-icon.png" width="36" height="36" alt=""><span class="wordmark">Ghostlight</span></header>
-<button id="new">＋ New conversation</button><h2>Conversations</h2><nav id="threads" aria-label="Saved conversations"></nav>
+<button id="new">＋ New conversation</button><h2>Conversations</h2>
+<input id="chat-search" type="search" aria-label="Search chats" aria-controls="threads" placeholder="Search chats" autocomplete="off">
+<p id="search-status" role="status"></p>
+<nav id="threads" aria-label="Saved conversations"></nav>
 <details id="manage-chats">
   <summary>Manage chats</summary>
   <button id="backup-chats" type="button">Back up chats</button>
@@ -18,7 +21,7 @@ try {
   <button type="button" data-palette="light" aria-pressed="false">Reading Light</button>
 </div>
 <button id="connection" class="connection">Checking connection…</button></aside>
-<main><div class="top"><span>Workspace <b>/</b> <strong id="breadcrumb">New conversation</strong></span><div class="actions"><button id="rename-thread">Rename</button><button id="delete-thread" aria-label="Delete conversation">Delete</button><button id="info">Connect models</button></div></div>
+<main><div class="top"><span>Workspace <b>/</b> <strong id="breadcrumb" tabindex="-1">New conversation</strong></span><div class="actions"><button id="rename-thread">Rename</button><button id="delete-thread" aria-label="Delete conversation">Delete</button><button id="info">Connect models</button></div></div>
 <div id="scroll"><section id="welcome"><div class="orbits" aria-hidden="true"><i></i><i></i></div>
 <h1>Start a conversation.</h1><p>Choose who answers. Bring another model into the same thread whenever you like.</p>
 <div id="starters"><button data-prompt="Help me brainstorm a small app I could build this weekend."><small>↗</small> Brainstorm an idea</button><button data-prompt="Help me compare two ways to approach a project."><small>⇄</small> Compare approaches</button></div></section>

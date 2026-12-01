@@ -84,3 +84,18 @@ dialog {box-sizing:border-box;width:min(460px,94vw);max-width:none;max-height:90
 #manage-status {margin:6px 10px;font-size:13px}
 #restore-error {border-inline-start:3px solid var(--accent);padding-inline-start:10px}
 #confirm-restore {background:var(--accent);color:var(--paper);font-weight:650}
+
+#chat-search {grid-column:1/-1;min-width:0;width:100%;margin-bottom:6px;padding:6px 10px;
+  border:1px solid var(--line);border-radius:8px;background:var(--paper);color:var(--ink);font:inherit}
+#chat-search::placeholder {color:var(--muted)}
+#chat-search:focus-visible,#log .search-target {outline:2px solid var(--accent);outline-offset:2px}
+#search-status {grid-column:1/-1;margin:0 0 6px;padding:0 8px;color:var(--muted);font-size:12px}
+#search-status:empty {display:none}
+#threads[aria-label="Chat search results"] {display:block}
+#threads .search-excerpt {display:block;color:var(--muted);font-size:12px;white-space:normal;
+  overflow-wrap:anywhere}
+#log .search-target {border-radius:6px}
+@media(max-width:700px) {
+  #threads[aria-label="Chat search results"] {max-height:26dvh}
+  #threads[aria-label="Chat search results"] button {width:100%;max-width:none}
+}
