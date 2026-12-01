@@ -15,15 +15,17 @@ for (const button of themeButtons) {
   button.addEventListener("click", () => {
     page.dataset.theme = button.dataset.palette;
     updateThemeButtons();
-    try {
-      localStorage.setItem("ghostlight.theme", page.dataset.theme);
-    } catch { /* The choice still applies for the current visit. */ }
+    fetch("/api/settings", {method: "PUT", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({theme: page.dataset.theme})})
+      .catch(() => { /* The choice still applies for the current visit. */ });
   });
 }
 
-const storeKey = "model-chat.workspace.v1";
 const backupVersion = 1;
+// Chats are saved by the local server. storedWorkspace is the last JSON written there:
+// undefined if loading failed, null if nothing has been saved yet.
 let storedWorkspace;
+let revision = 0;
 let emptyPlaceholder;
 const modelButtons = document.querySelectorAll("#model button");
 const models = Array.from(modelButtons, button => button.dataset.recipient);
@@ -44,10 +46,13 @@ function newThread() {
   return {id: crypto.randomUUID(), title: "New conversation", recipients: ["GPT"], draft: "", messages: []};
 }
 
-function loadWorkspace() {
-  const value = localStorage.getItem(storeKey);
-  if (value) {
-    const saved = JSON.parse(value);
+async function loadWorkspace() {
+  const response = await fetch("/api/workspace", {cache: "no-store"});
+  if (!response.ok) throw new Error("Saved chats are unavailable.");
+  const stored = await response.json();
+  revision = stored.revision;
+  const saved = stored.workspace;
+  if (saved) {
     if (Array.isArray(saved.threads) && saved.threads.some(t => t.id === saved.active)) {
       for (const thread of saved.threads) {
         if (Array.isArray(thread.recipients)) continue;
@@ -55,32 +60,27 @@ function loadWorkspace() {
           [models.includes(thread.recipient) ? thread.recipient : "GPT"];
         delete thread.recipient;
       }
-      storedWorkspace = value;
+      storedWorkspace = JSON.stringify(saved);
       return saved;
     }
     throw new Error("Invalid workspace");
   }
   const thread = newThread();
-  const legacy = JSON.parse(localStorage.getItem("model-chat.messages") || "[]");
-  if (Array.isArray(legacy) && legacy.length) {
-    thread.id = "legacy-conversation";
-    thread.messages = legacy;
-    thread.title = legacy.find(m => m.role === "user")?.content.slice(0, 48) || "Earlier conversation";
-  } else {
-    emptyPlaceholder = thread;
-  }
+  emptyPlaceholder = thread;
   storedWorkspace = null;
   return {active: thread.id, threads: [thread]};
 }
 
 let workspace;
 let storageEnabled = true;
+let storageProblem = "";
 try {
-  workspace = loadWorkspace();
+  workspace = await loadWorkspace();
 } catch {
   const thread = newThread();
   workspace = {active: thread.id, threads: [thread]};
   storageEnabled = false;
+  storageProblem = "Saved chats are unavailable. This session is temporary.";
 }
 
 function activeThread() {
@@ -89,22 +89,53 @@ function activeThread() {
 
 function save() {
   if (!storageEnabled) return;
-  try {
-    writeWorkspace(workspace);
-  } catch {
+  writeWorkspace(workspace).catch(error => {
     storageEnabled = false;
-    statusLine.textContent = "Browser storage is unavailable. This session is temporary.";
+    storageProblem = error.message + " New changes are not being saved.";
+    statusLine.textContent = storageProblem;
+  });
+}
+
+// Writes go out one at a time. A save made while another is in flight replaces any
+// queued one, so only the newest workspace is sent next.
+let queuedWorkspace = null;
+let flushing = null;
+
+function writeWorkspace(next) {
+  queuedWorkspace = JSON.stringify(next);
+  flushing ??= flushWorkspace();
+  return flushing;
+}
+
+async function flushWorkspace() {
+  // The finally block runs in the same step as the last queue check, so a save can't
+  // join a write loop that has already finished.
+  try {
+    while (queuedWorkspace !== null) {
+      const serialized = queuedWorkspace;
+      queuedWorkspace = null;
+      let response;
+      try {
+        response = await fetch("/api/workspace", {method: "PUT", headers: {"Content-Type": "application/json"},
+          body: `{"revision":${revision},"workspace":${serialized}}`});
+      } catch {
+        throw new Error("Could not reach Ghostlight to save chats.");
+      }
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || "Could not save chats.");
+      revision = result.revision;
+      storedWorkspace = serialized;
+    }
+  } finally {
+    flushing = null;
   }
 }
 
-function writeWorkspace(next) {
-  const serialized = JSON.stringify(next);
-  localStorage.setItem(storeKey, serialized);
-  storedWorkspace = serialized;
-}
+// The desktop window calls this before closing so the last edits reach the disk.
+window.ghostlightFlush = () => (flushing ?? Promise.resolve()).then(() => true, () => false);
 
 function note(text = "") {
-  statusLine.textContent = text || (storageEnabled ? "" : "Browser storage is unavailable. This session is temporary.");
+  statusLine.textContent = text || storageProblem;
 }
 
 // Parse Markdown in an inert template. Only presentation elements are copied
@@ -461,18 +492,24 @@ $("#rename-thread").onclick = () => {
   save(); render(); note();
 };
 
-$("#delete-thread").onclick = () => {
+$("#delete-thread").onclick = async () => {
   const thread = activeThread();
-  if (pending || !window.confirm('Delete “' + thread.title + '” and its messages from this browser?')) return;
+  if (pending || !window.confirm('Delete “' + thread.title + '” and its messages from Ghostlight?')) return;
   const remaining = workspace.threads.filter(item => item.id !== thread.id);
   if (!remaining.length) remaining.push(newThread());
   const next = {active: remaining[0].id, threads: remaining};
+  // Hold edits until the deletion is saved so a later save can't bring the conversation back.
+  pending = true;
+  render();
   try {
-    writeWorkspace(next);
+    await writeWorkspace(next);
   } catch {
+    pending = false;
+    render();
     note("Could not save the deletion. Your conversation is still here.");
     return;
   }
+  pending = false;
   workspace = next;
   render();
   note("Conversation deleted.");
@@ -672,21 +709,22 @@ fileInput.onchange = async () => {
 };
 
 $("#cancel-restore").onclick = () => restoreDialog.close();
-restoreButton.onclick = () => {
-  if (!restorePlan) return;
+restoreButton.onclick = async () => {
+  if (!restorePlan || restoreButton.disabled) return;
   const {counts, next} = restorePlan;
   if (counts.added || counts.copies) {
-    try {
-      if (storedWorkspace === undefined || localStorage.getItem(storeKey) !== storedWorkspace) {
-        restoreError("The saved workspace could not be verified. Reload Ghostlight before trying again.");
-        return;
-      }
-      writeWorkspace(next);
-    } catch (error) {
-      restoreError(error.name === "QuotaExceededError"
-        ? "Browser storage is full. Free up space and try again. Your existing chats are unchanged."
-        : "Could not write to browser storage. Check its settings and try again. Your existing chats are unchanged.");
+    if (storedWorkspace === undefined) {
+      restoreError("The saved workspace could not be verified. Reload Ghostlight before trying again.");
       return;
+    }
+    restoreButton.disabled = true;
+    try {
+      await writeWorkspace(next);
+    } catch (error) {
+      restoreError(error.message + " Your existing chats are unchanged.");
+      return;
+    } finally {
+      restoreButton.disabled = false;
     }
     workspace = next;
     storageEnabled = true;

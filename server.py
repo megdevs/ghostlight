@@ -2,19 +2,26 @@
 import argparse
 import ctypes
 from ctypes import wintypes
+import hmac
+import secrets
 import shutil
 import subprocess
+import sys
 import tempfile
 from threading import Lock
 import json
 import os
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
-ROOT = Path(__file__).resolve().parent
+# A PyInstaller build unpacks the interface files next to the bundled modules.
+ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+WORKSPACE_LIMIT = 64 * 1024 * 1024
+THEMES = ("dark", "light")
 MODELS = {"GPT": "codex", "Claude": "claude"}
 SUBSCRIPTIONS = {
     "GPT": ("OpenAI.Codex", ("login",)),
@@ -27,7 +34,7 @@ GEMINI_CREDENTIAL = "Ghostlight/Gemini"
 CRED_TYPE_GENERIC = 1
 CRED_PERSIST_LOCAL_MACHINE = 2  # Current user, across sign-in sessions on this PC.
 ERROR_NOT_FOUND = 1168
-ASSETS = {"/marked.js": ("marked.js", "text/javascript"), "/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
+ASSETS = {"/marked.js": ("marked.js", "text/javascript"), "/app.js": ("app.js", "text/javascript"),
           "/style.css": ("style.css", "text/css"), "/ghostlight-icon.png": ("ghostlight-icon.png", "image/png"),
           "/Ghostlight.ico": ("Ghostlight.ico", "image/vnd.microsoft.icon"),
           "/Gloock-Regular.ttf": ("Gloock-Regular.ttf", "font/ttf")}
@@ -284,6 +291,45 @@ def connect_subscription(name):
         raise ValueError(f"{name} sign-in did not finish. Try again with your subscription account.")
 
 
+def default_data_dir():
+    appdata = os.environ.get("APPDATA") if os.name == "nt" else None
+    return Path(appdata) / "Ghostlight" if appdata else Path.home() / ".ghostlight"
+
+
+class Store:
+    """JSON documents in the user's data folder. Each write replaces its file atomically."""
+
+    def __init__(self, folder):
+        self.folder = Path(folder)
+        self.lock = Lock()
+
+    def read(self, name):
+        try:
+            data = json.loads((self.folder / f"{name}.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        if not isinstance(data, dict):
+            raise ValueError(f"{name}.json is not a JSON object.")
+        return data
+
+    def write(self, name, data):
+        self.folder.mkdir(parents=True, exist_ok=True)
+        path = self.folder / f"{name}.json"
+        temporary = path.with_name(path.name + ".tmp")
+        with open(temporary, "w", encoding="utf-8") as file:
+            json.dump(data, file, ensure_ascii=False)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, path)
+
+    def theme(self):
+        try:
+            theme = (self.read("settings") or {}).get("theme")
+        except (OSError, ValueError):
+            return "dark"
+        return theme if theme in THEMES else "dark"
+
+
 def make_reply(turn, history, live):
     name = turn["recipient"]
     if not live:
@@ -306,6 +352,40 @@ class ChatHandler(BaseHTTPRequestHandler):
         port = self.server.server_port
         return host in (f"127.0.0.1:{port}", f"localhost:{port}")
 
+    def same_origin(self):
+        return self.headers.get("Origin") == "http://" + self.headers.get("Host", "")
+
+    def cookie_name(self):
+        # Browsers share cookies across ports, so each server uses its own name.
+        return f"ghostlight-{self.server.server_port}"
+
+    def authorized(self):
+        try:
+            morsel = SimpleCookie(self.headers.get("Cookie", "")).get(self.cookie_name())
+        except CookieError:
+            return False
+        return morsel is not None and hmac.compare_digest(morsel.value, self.server.token)
+
+    def check_request(self):
+        """Allow only this machine's loopback address and the window that holds the launch token."""
+        if not self.local_request():
+            self.send_error(403)
+            return False
+        if not self.authorized():
+            self.send_data(403, "text/plain", b"Open Ghostlight from Ghostlight.exe.")
+            return False
+        return True
+
+    def sign_in(self, query):
+        token = parse_qs(query).get("token", [""])[0]
+        if not hmac.compare_digest(token, self.server.token):
+            return self.send_data(403, "text/plain", b"Open Ghostlight from Ghostlight.exe.")
+        self.send_response(303)
+        self.send_header("Set-Cookie", f"{self.cookie_name()}={self.server.token}; Path=/; HttpOnly; SameSite=Strict")
+        self.send_header("Location", "/")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def send_data(self, status, content_type, body):
         self.send_response(status)
         if content_type.startswith("text/") or content_type == "application/json":
@@ -317,27 +397,106 @@ class ChatHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def send_json(self, status, obj):
-        self.send_data(status, "application/json", json.dumps(obj).encode())
+        self.send_data(status, "application/json", json.dumps(obj, ensure_ascii=False).encode())
+
+    def read_json(self, limit, too_large="The request is too large."):
+        """Return the request's JSON object, or send an error response and return None."""
+        if not self.same_origin():
+            self.send_error(403)
+            return None
+        if self.headers.get_content_type() != "application/json":
+            self.send_json(415, {"error": "Expected JSON."})
+            return None
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            length = 0
+        if not 0 < length <= limit:
+            self.send_json(413, {"error": too_large})
+            return None
+        try:
+            body = json.loads(self.rfile.read(length))
+        except (ValueError, UnicodeError, RecursionError):
+            body = None
+        if not isinstance(body, dict):
+            self.send_json(400, {"error": "Invalid request."})
+            return None
+        return body
 
     def do_GET(self):
-        if not self.local_request():
-            return self.send_error(403)
-        path = urlsplit(self.path).path
+        parts = urlsplit(self.path)
+        path = parts.path
+        if path == "/" and parts.query and self.local_request():
+            return self.sign_in(parts.query)
+        if not self.check_request():
+            return
         if path == "/api/status":
             self.send_json(200, {"mode": "live" if self.server.live else "demo"})
+        elif path == "/api/workspace":
+            try:
+                saved = self.server.store.read("workspace")
+            except (OSError, ValueError):
+                return self.send_json(500, {"error": "Could not read saved chats."})
+            saved = saved or {}
+            self.send_json(200, {"revision": saved.get("revision", 0), "workspace": saved.get("workspace")})
         elif path.startswith("/api/models/") and self.server.live and path.rsplit("/", 1)[-1] in SPEAKERS:
             name = path.rsplit("/", 1)[-1]
             state, message = model_status(name)
             self.send_json(200, {"state": state, "message": message})
+        elif path == "/":
+            page = (ROOT / "index.html").read_text(encoding="utf-8")
+            page = page.replace('data-theme="dark"', f'data-theme="{self.server.store.theme()}"', 1)
+            self.send_data(200, "text/html", page.encode("utf-8"))
         elif path in ASSETS:
             filename, mime = ASSETS[path]
             self.send_data(200, mime, (ROOT / filename).read_bytes())
         else:
             self.send_error(404)
 
+    def do_PUT(self):
+        if not self.check_request():
+            return
+        if self.path == "/api/workspace":
+            return self.save_workspace()
+        if self.path == "/api/settings":
+            return self.save_settings()
+        self.send_error(404)
+
+    def save_workspace(self):
+        body = self.read_json(WORKSPACE_LIMIT)
+        if body is None:
+            return
+        workspace, base = body.get("workspace"), body.get("revision")
+        if not isinstance(workspace, dict) or type(base) is not int:
+            return self.send_json(400, {"error": "Invalid workspace."})
+        store = self.server.store
+        try:
+            with store.lock:
+                revision = (store.read("workspace") or {}).get("revision", 0)
+                if base != revision:
+                    return self.send_json(409, {"error": "Ghostlight changed in another window. Reload to continue."})
+                store.write("workspace", {"revision": revision + 1, "workspace": workspace})
+        except (OSError, ValueError):
+            return self.send_json(500, {"error": "Could not save chats to disk."})
+        self.send_json(200, {"revision": revision + 1})
+
+    def save_settings(self):
+        body = self.read_json(4096)
+        if body is None:
+            return
+        if body.get("theme") not in THEMES:
+            return self.send_json(400, {"error": "Unknown theme."})
+        store = self.server.store
+        try:
+            with store.lock:
+                store.write("settings", {"theme": body["theme"]})
+        except OSError:
+            return self.send_json(500, {"error": "Could not save settings."})
+        self.send_json(200, {"theme": body["theme"]})
+
     def do_POST(self):
-        if not self.local_request():
-            return self.send_error(403)
+        if not self.check_request():
+            return
         if self.path.startswith("/api/connect/"):
             name = self.path[len("/api/connect/"):]
             if not self.server.live or name not in SPEAKERS:
@@ -345,23 +504,17 @@ class ChatHandler(BaseHTTPRequestHandler):
             return self.connect_model(name)
         if self.path != "/api/chat":
             return self.send_error(404)
-        origin = self.headers.get("Origin")
-        if origin and origin != "http://" + self.headers.get("Host", ""):
-            return self.send_error(403)
-        if self.headers.get_content_type() != "application/json":
-            return self.send_json(415, {"error": "Expected JSON."})
+        turn = self.read_json(1024 * 1024, "Start a new conversation to continue.")
+        if turn is None:
+            return
         try:
-            length = int(self.headers.get("Content-Length", 0))
-            if not 0 < length <= 1024 * 1024:
-                return self.send_json(413, {"error": "Start a new conversation to continue."})
-            turn = json.loads(self.rfile.read(length))
             validate(turn, current=True)
             history = turn.get("history", [])
             if not isinstance(history, list):
                 raise ValueError("Invalid conversation history.")
             for message in history:
                 validate(message)
-        except (ValueError, UnicodeError) as exc:
+        except ValueError as exc:
             return self.send_json(400, {"error": str(exc)})
         try:
             content = make_reply(turn, history, self.server.live)
@@ -373,19 +526,9 @@ class ChatHandler(BaseHTTPRequestHandler):
                              "mode": "live" if self.server.live else "demo"})
 
     def connect_model(self, name):
-        if self.headers.get("Origin") != "http://" + self.headers["Host"]:
-            return self.send_error(403)
-        if self.headers.get_content_type() != "application/json":
-            return self.send_json(415, {"error": "Expected JSON."})
-        try:
-            length = int(self.headers.get("Content-Length", 0))
-            if not 0 < length <= 8192:
-                raise ValueError()
-            body = json.loads(self.rfile.read(length))
-            if not isinstance(body, dict):
-                raise ValueError()
-        except (ValueError, RecursionError):
-            return self.send_json(400, {"error": "Invalid connection request."})
+        body = self.read_json(8192)
+        if body is None:
+            return
         lock = CONNECT_LOCKS[name]
         if not lock.acquire(blocking=False):
             return self.send_json(409, {"error": "A connection attempt is already in progress."})
@@ -411,22 +554,32 @@ class ChatHandler(BaseHTTPRequestHandler):
         self.send_json(200, {"state": "ready", "message": "Connected"})
 
 
+def create_server(port=0, live=False, data_dir=None):
+    """Bind the server to loopback. Port 0 picks a free port. Open launch_url to sign in."""
+    server = ThreadingHTTPServer(("127.0.0.1", port), ChatHandler)
+    server.daemon_threads = True
+    server.live = live
+    server.store = Store(data_dir or default_data_dir())
+    server.token = secrets.token_urlsafe(32)
+    server.launch_url = f"http://127.0.0.1:{server.server_port}/?token={server.token}"
+    return server
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--port", type=int, default=0, help="default: any free port")
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--open-browser", action="store_true")
+    parser.add_argument("--data-dir", type=Path, help="where chats are saved (default: %%APPDATA%%\\Ghostlight)")
     args = parser.parse_args()
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), ChatHandler)
-    server.live = args.live
-    print(f"Ghostlight: http://127.0.0.1:{args.port}/", flush=True)
+    server = create_server(args.port, args.live, args.data_dir)
+    print(f"Ghostlight: {server.launch_url}", flush=True)
     if args.open_browser:
         import webbrowser
-        webbrowser.open(f"http://127.0.0.1:{args.port}/")
+        webbrowser.open(server.launch_url)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("Ghostlight stopped.")
     finally:
         server.server_close()
-

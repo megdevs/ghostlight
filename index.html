@@ -1,9 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ghostlight</title><script>
-try {
-  if (localStorage.getItem("ghostlight.theme") === "light") document.documentElement.dataset.theme = "light";
-} catch { /* Use the default theme when browser storage is unavailable. */ }
-</script><link rel="icon" href="/Ghostlight.ico" type="image/vnd.microsoft.icon"><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script></head>
+<html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ghostlight</title><link rel="icon" href="/Ghostlight.ico" type="image/vnd.microsoft.icon"><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script></head>
 <body><aside><header><img class="logo" src="/ghostlight-icon.png" width="36" height="36" alt=""><span class="wordmark">Ghostlight</span></header>
 <button id="new">＋ New conversation</button><h2>Conversations</h2>
 <input id="chat-search" type="search" aria-label="Search chats" aria-controls="threads" placeholder="Search chats" autocomplete="off">

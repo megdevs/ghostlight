@@ -9,3 +9,7 @@ __pycache__/
 
 # Release archives
 dist/
+
+# Build environment and PyInstaller output
+.venv/
+build/
