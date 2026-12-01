@@ -138,16 +138,175 @@ function replyContent(source) {
   return content;
 }
 
+// A model @mention addresses one message to one model without changing the
+// thread's default recipients. Only a suggestion chosen from the list creates a
+// mention; typed text such as "@Claude" or "me@example.com" stays plain text.
+const mentionList = $("#mention-list");
+const mentionChip = $("#mention-chip");
+let mention = null;   // {model, start}: the chosen "@Model" token in the draft
+let lastValue = "";   // Draft text the mention position was last checked against
+let suggestions = null;
+let dismissedAt = -1;
+
+function validMention(candidate, value) {
+  if (!candidate || !models.includes(candidate.model) || !Number.isInteger(candidate.start)) return null;
+  const {model, start} = candidate;
+  const end = start + model.length + 1;
+  if (!value.startsWith("@" + model, start) || /[\p{L}\p{N}_]/u.test(value[end] || "")) return null;
+  return {model, start};
+}
+
+function messageRecipients(thread) {
+  if (mention) return readyModels.has(mention.model) ? [mention.model] : [];
+  return availableRecipients(thread.recipients);
+}
+
+// Move the mention with edits before it and drop it when an edit touches it.
+function trackMention() {
+  const value = input.value;
+  if (mention) {
+    const shortest = Math.min(value.length, lastValue.length);
+    let prefix = 0;
+    while (prefix < shortest && value[prefix] === lastValue[prefix]) prefix++;
+    let suffix = 0;
+    while (suffix < shortest - prefix &&
+      value[value.length - 1 - suffix] === lastValue[lastValue.length - 1 - suffix]) suffix++;
+    const editEnd = lastValue.length - suffix;
+    if (editEnd <= mention.start) mention.start += value.length - lastValue.length;
+    else if (prefix < mention.start + mention.model.length + 1) mention = null;
+    mention = validMention(mention, value);
+  }
+  lastValue = value;
+}
+
+function setComposerText(value, saved) {
+  input.value = value;
+  lastValue = value;
+  mention = validMention(saved, value);
+  dismissedAt = -1;
+  closeSuggestions();
+  showMention();
+}
+
+function saveDraft() {
+  const thread = activeThread();
+  thread.draft = input.value;
+  if (mention) thread.draftMention = {...mention};
+  else delete thread.draftMention;
+  save();
+}
+
+function showMention() {
+  if (mention) {
+    const label = document.createElement("b");
+    label.textContent = "@" + mention.model;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.textContent = "×";
+    remove.title = "Remove mention";
+    remove.setAttribute("aria-label", "Remove @" + mention.model + " mention");
+    remove.disabled = pending;
+    remove.onclick = removeMention;
+    mentionChip.replaceChildren("This message → ", label, remove);
+  } else {
+    mentionChip.replaceChildren();
+  }
+  updateComposer(activeThread().recipients);
+}
+
+function removeMention() {
+  if (!mention || pending) return;
+  const {start, model} = mention;
+  const value = input.value;
+  let end = start + model.length + 1;
+  if (value[end] === " ") end++;
+  mention = null;
+  input.value = value.slice(0, start) + value.slice(end);
+  lastValue = input.value;
+  input.setSelectionRange(start, start);
+  saveDraft();
+  showMention();
+  input.focus();
+}
+
+function closeSuggestions() {
+  suggestions = null;
+  mentionList.hidden = true;
+  mentionList.replaceChildren();
+  input.setAttribute("aria-expanded", "false");
+  input.removeAttribute("aria-activedescendant");
+}
+
+// Suggest models while the caret is in an "@word" token that starts a word.
+function updateSuggestions() {
+  if (mention || pending || input.selectionStart !== input.selectionEnd) return closeSuggestions();
+  const caret = input.selectionStart;
+  const value = input.value;
+  const before = /(?:^|\s)@([\p{L}\p{N}]*)$/u.exec(value.slice(0, caret));
+  if (!before) {
+    dismissedAt = -1;
+    return closeSuggestions();
+  }
+  const start = caret - before[1].length - 1;
+  if (start === dismissedAt) return closeSuggestions();
+  const end = caret + /^[\p{L}\p{N}]*/u.exec(value.slice(caret))[0].length;
+  const query = before[1].toLowerCase();
+  const matches = models.filter(model => readyModels.has(model) && model.toLowerCase().startsWith(query));
+  if (!matches.length) return closeSuggestions();
+  const previous = suggestions?.matches[suggestions.active];
+  suggestions = {start, end, matches, active: Math.max(0, matches.indexOf(previous))};
+  renderSuggestions();
+}
+
+function renderSuggestions() {
+  const {matches, active} = suggestions;
+  mentionList.replaceChildren(...matches.map((model, index) => {
+    const option = document.createElement("li");
+    option.id = "mention-option-" + model;
+    option.setAttribute("role", "option");
+    option.setAttribute("aria-selected", String(index === active));
+    const name = document.createElement("strong");
+    name.textContent = "@" + model;
+    const hint = document.createElement("span");
+    hint.textContent = "Only " + model + " replies";
+    option.append(name, hint);
+    option.onmousedown = event => event.preventDefault(); // Keep focus in the message box.
+    option.onclick = () => chooseMention(model);
+    return option;
+  }));
+  mentionList.hidden = false;
+  input.setAttribute("aria-expanded", "true");
+  input.setAttribute("aria-activedescendant", "mention-option-" + matches[active]);
+}
+
+function chooseMention(model) {
+  if (!suggestions || pending) return;
+  const {start, end} = suggestions;
+  const value = input.value;
+  const after = value.slice(end);
+  const token = "@" + model + (/^\s/.test(after) ? "" : " ");
+  input.value = value.slice(0, start) + token + after;
+  lastValue = input.value;
+  input.setSelectionRange(start + token.length, start + token.length);
+  mention = {model, start};
+  closeSuggestions();
+  saveDraft();
+  showMention();
+  input.focus();
+}
+
 function updateComposer(recipients) {
   recipients = availableRecipients(recipients);
   for (const button of modelButtons) {
     button.setAttribute("aria-pressed", recipients.includes(button.dataset.recipient));
     button.disabled = pending || !readyModels.has(button.dataset.recipient);
   }
+  // A mention overrides the default recipients for this message only.
+  const target = mention ? messageRecipients(activeThread()) : recipients;
   const send = $("#send");
-  send.disabled = pending || mode === "offline" || !recipients.length;
-  send.textContent = pending ? "Sending…" : !recipients.length ? "Send" :
-    recipients.length === models.length ? "Ask all 3" : "Ask " + recipients.join(" + ");
+  send.disabled = pending || mode === "offline" || !target.length;
+  send.textContent = pending ? "Sending…" : !target.length ? "Send" :
+    target.length === models.length ? "Ask all 3" : "Ask " + target.join(" + ");
 }
 
 const chatSearch = $("#chat-search");
@@ -215,8 +374,7 @@ chatSearch.oninput = () => {
 function render(messageIndex) {
   const thread = activeThread();
   $("#breadcrumb").textContent = thread.title;
-  updateComposer(thread.recipients);
-  input.value = thread.draft || "";
+  setComposerText(thread.draft || "", thread.draftMention);
   $("#welcome").hidden = thread.messages.length > 0;
   renderThreads();
   const log = $("#log");
@@ -525,8 +683,40 @@ for (const button of modelButtons) {
     save();
   });
 }
-input.oninput = () => { activeThread().draft = input.value; save(); };
+input.oninput = () => {
+  const hadMention = mention?.model;
+  trackMention();
+  saveDraft();
+  if (mention?.model !== hadMention) showMention();
+  updateSuggestions();
+};
+input.addEventListener("click", updateSuggestions);
+input.addEventListener("keyup", event => {
+  if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) updateSuggestions();
+});
+input.addEventListener("blur", closeSuggestions);
 input.onkeydown = event => {
+  if (suggestions && !event.isComposing) {
+    const {matches} = suggestions;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      suggestions.active = (suggestions.active + step + matches.length) % matches.length;
+      renderSuggestions();
+      return;
+    }
+    if ((event.key === "Enter" && !event.shiftKey) || (event.key === "Tab" && !event.shiftKey)) {
+      event.preventDefault();
+      chooseMention(matches[suggestions.active]);
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      dismissedAt = suggestions.start;
+      closeSuggestions();
+      return;
+    }
+  }
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
     if (!$("#send").disabled) $("form").requestSubmit();
@@ -540,7 +730,8 @@ $(".compose form").onsubmit = async event => {
   event.preventDefault();
   const thread = activeThread();
   const content = input.value.trim();
-  const recipients = availableRecipients(thread.recipients);
+  // The mention routes this turn only; thread.recipients stays the chat default.
+  const recipients = messageRecipients(thread);
   if (!content || pending || mode === "offline" || !recipients.length) return;
   const history = thread.messages.slice();
   const turn = {role: "user", recipients, content};
@@ -548,6 +739,8 @@ $(".compose form").onsubmit = async event => {
   if (!history.length && !thread.customTitle) thread.title = content.slice(0, 48);
   thread.messages.push(turn);
   thread.draft = "";
+  delete thread.draftMention;
+  mention = null;
   save();
   note("Waiting for " + recipients.join(" and ") + "…");
   render();

@@ -289,7 +289,10 @@ def make_reply(turn, history, live):
     if not live:
         previous = next((m for m in reversed(history) if m["role"] == "user"), None)
         if previous:
-            return f'Following your earlier message to {previous["recipient"]}: “{previous["content"][:220]}”. This turn is addressed to {name}.'
+            addressed = " + ".join(previous["recipients"]) if "recipients" in previous else previous.get("recipient", "the chat")
+            if addressed == "Both":
+                addressed = "GPT + Claude"
+            return f'Following your earlier message to {addressed}: “{previous["content"][:220]}”. This turn is addressed to {name}.'
         return f'Your message reached {name}. Switch speakers and ask a follow-up to see how the shared history travels.'
     if name == "Gemini":
         return gemini_reply(turn, history)

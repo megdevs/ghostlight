@@ -32,8 +32,11 @@ try {
   <button type="button" data-recipient="GPT" aria-pressed="true">GPT</button>
   <button type="button" data-recipient="Claude" aria-pressed="false">Claude</button>
   <button type="button" data-recipient="Gemini" aria-pressed="false">Gemini</button>
-</div></div>
-<textarea id="message" aria-label="Your message" placeholder="Write a message…" rows="2" maxlength="24000"></textarea>
+</div>
+<span id="mention-chip" aria-live="polite"></span></div>
+<ul id="mention-list" role="listbox" aria-label="Models" hidden></ul>
+<textarea id="message" aria-label="Your message" placeholder="Write a message… Type @ to ask one model" rows="2" maxlength="24000"
+  role="combobox" aria-multiline="true" aria-autocomplete="list" aria-controls="mention-list" aria-expanded="false"></textarea>
 <div class="compose-bottom"><span>Shift + Enter for a new line</span><button id="send" type="submit" disabled>Ask GPT</button></div></form></div>
 <p id="status" role="status"></p></footer></main>
 <dialog id="connection-dialog" aria-labelledby="connect-title">

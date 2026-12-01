@@ -99,3 +99,20 @@ dialog {box-sizing:border-box;width:min(460px,94vw);max-width:none;max-height:90
   #threads[aria-label="Chat search results"] {max-height:26dvh}
   #threads[aria-label="Chat search results"] button {width:100%;max-width:none}
 }
+
+/* Model @mentions in the composer. */
+.compose form {position:relative}
+#mention-chip:empty {display:none}
+#mention-chip {display:inline-flex;align-items:center;gap:6px;margin-left:auto;font-size:12px;color:var(--muted)}
+#mention-chip b {color:var(--accent);font-weight:650}
+#mention-chip button {border:1px solid var(--line);border-radius:6px;padding:0 6px;line-height:1.5}
+#mention-list {position:absolute;left:0;bottom:calc(100% + 16px);z-index:2;min-width:220px;margin:0;padding:4px;list-style:none;
+  background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 6px 20px #2b20321f}
+#mention-list li {display:flex;justify-content:space-between;gap:14px;padding:5px 9px;border-radius:7px;cursor:pointer}
+#mention-list li span {color:var(--muted);font-size:12px}
+#mention-list li:hover {background:var(--paper)}
+#mention-list li[aria-selected="true"] {background:var(--accent);color:var(--paper)}
+#mention-list li[aria-selected="true"] span {color:inherit}
+[data-theme="dark"] #mention-list {background:var(--surface)}
+[data-theme="dark"] #mention-list li:hover {background:#39313c}
+[data-theme="dark"] #mention-list li[aria-selected="true"] {background:var(--amber);color:#251c13}
