@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ghostlight</title><script>
+try {
+  if (localStorage.getItem("ghostlight.theme") === "light") document.documentElement.dataset.theme = "light";
+} catch { /* Use the default theme when browser storage is unavailable. */ }
+</script><link rel="icon" href="/Ghostlight.ico" type="image/vnd.microsoft.icon"><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script></head>
+<body><aside><header><img class="logo" src="/ghostlight-icon.png" width="36" height="36" alt=""><span class="wordmark">Ghostlight</span></header>
+<button id="new">＋ New conversation</button><h2>Conversations</h2><nav id="threads" aria-label="Saved conversations"></nav>
+<div id="theme" class="choice-buttons theme-buttons" role="group" aria-label="Theme">
+  <button type="button" data-palette="dark" aria-pressed="true">Stage Dark</button>
+  <button type="button" data-palette="light" aria-pressed="false">Reading Light</button>
+</div>
+<button id="connection" class="connection">Checking connection…</button></aside>
+<main><div class="top"><span>Workspace <b>/</b> <strong id="breadcrumb">New conversation</strong></span><div class="actions"><button id="rename-thread">Rename</button><button id="delete-thread" aria-label="Delete conversation">Delete</button><button id="info">Connect models</button></div></div>
+<div id="scroll"><section id="welcome"><div class="orbits" aria-hidden="true"><i></i><i></i></div>
+<h1>Start a conversation.</h1><p>Choose who answers. Bring another model into the same thread whenever you like.</p>
+<div id="starters"><button data-prompt="Help me brainstorm a small app I could build this weekend."><small>↗</small> Brainstorm an idea</button><button data-prompt="Help me compare two ways to approach a project."><small>⇄</small> Compare approaches</button></div></section>
+<section id="log" role="log" aria-label="Conversation"></section></div>
+<footer><div class="compose"><form><div class="compose-top" role="group" aria-labelledby="reply-from">
+<span id="reply-from">Reply from</span>
+<div class="choice-buttons" id="model">
+  <button type="button" data-recipient="GPT" aria-pressed="true">GPT</button>
+  <button type="button" data-recipient="Claude" aria-pressed="false">Claude</button>
+  <button type="button" data-recipient="Gemini" aria-pressed="false">Gemini</button>
+</div></div>
+<textarea id="message" aria-label="Your message" placeholder="Write a message…" rows="2" maxlength="24000"></textarea>
+<div class="compose-bottom"><span>Shift + Enter for a new line</span><button id="send" type="submit" disabled>Ask GPT</button></div></form></div>
+<p id="status" role="status"></p></footer></main>
+<dialog aria-labelledby="connect-title">
+  <h2 id="connect-title">Connect models</h2>
+  <p id="details" role="status">Checking connections…</p>
+  <div id="providers" hidden>
+    <section class="provider" data-provider="GPT">
+      <h3>GPT</h3>
+      <p role="status">Checking…</p>
+      <button type="button" hidden>Sign in</button>
+    </section>
+    <section class="provider" data-provider="Claude">
+      <h3>Claude</h3>
+      <p role="status">Checking…</p>
+      <button type="button" hidden>Sign in</button>
+    </section>
+    <section class="provider" data-provider="Gemini">
+      <h3>Gemini</h3>
+      <p role="status">Checking…</p>
+      <form id="gemini-setup" autocomplete="off" hidden>
+        <a href="https://aistudio.google.com/api-keys" target="_blank" rel="noopener noreferrer">Get a Gemini key</a>
+        <label for="gemini-key">Paste key</label>
+        <input id="gemini-key" type="password" autocomplete="off" spellcheck="false" maxlength="1280" required>
+        <button type="submit">Connect Gemini</button>
+      </form>
+    </section>
+  </div>
+  <div class="connection-actions">
+    <button id="check-models" type="button">Check again</button>
+    <button id="close" type="button">Done</button>
+  </div>
+</dialog></body></html>

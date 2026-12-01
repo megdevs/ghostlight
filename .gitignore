@@ -1,0 +1,8 @@
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# Local environment configuration
+.env
+.env.*
+!.env.example
