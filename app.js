@@ -138,13 +138,13 @@ function replyContent(source) {
   return content;
 }
 
-// A model @mention addresses one message to one model without changing the
-// thread's default recipients. Only a suggestion chosen from the list creates a
-// mention; typed text such as "@Claude" or "me@example.com" stays plain text.
+// Model @mentions address one message to the mentioned models without changing
+// the thread's default recipients. Only a suggestion chosen from the list creates
+// a mention; typed text such as "@Claude" or "me@example.com" stays plain text.
 const mentionList = $("#mention-list");
 const mentionChip = $("#mention-chip");
-let mention = null;   // {model, start}: the chosen "@Model" token in the draft
-let lastValue = "";   // Draft text the mention position was last checked against
+let mentions = [];    // [{model, start}]: the chosen "@Model" tokens in the draft
+let lastValue = "";   // Draft text the mention positions were last checked against
 let suggestions = null;
 let dismissedAt = -1;
 
@@ -156,15 +156,28 @@ function validMention(candidate, value) {
   return {model, start};
 }
 
+function validMentions(candidates, value) {
+  const valid = [];
+  for (const candidate of Array.isArray(candidates) ? candidates : candidates ? [candidates] : []) {
+    const checked = validMention(candidate, value);
+    if (checked && !valid.some(m => m.model === checked.model)) valid.push(checked);
+  }
+  return valid.sort((a, b) => a.start - b.start);
+}
+
+function mentionedModels() {
+  return models.filter(model => mentions.some(m => m.model === model));
+}
+
 function messageRecipients(thread) {
-  if (mention) return readyModels.has(mention.model) ? [mention.model] : [];
+  if (mentions.length) return mentionedModels().filter(model => readyModels.has(model));
   return availableRecipients(thread.recipients);
 }
 
-// Move the mention with edits before it and drop it when an edit touches it.
-function trackMention() {
+// Move mentions with edits before them and drop any mention an edit touches.
+function trackMentions() {
   const value = input.value;
-  if (mention) {
+  if (mentions.length) {
     const shortest = Math.min(value.length, lastValue.length);
     let prefix = 0;
     while (prefix < shortest && value[prefix] === lastValue[prefix]) prefix++;
@@ -172,60 +185,80 @@ function trackMention() {
     while (suffix < shortest - prefix &&
       value[value.length - 1 - suffix] === lastValue[lastValue.length - 1 - suffix]) suffix++;
     const editEnd = lastValue.length - suffix;
-    if (editEnd <= mention.start) mention.start += value.length - lastValue.length;
-    else if (prefix < mention.start + mention.model.length + 1) mention = null;
-    mention = validMention(mention, value);
+    const shift = value.length - lastValue.length;
+    mentions = validMentions(mentions.flatMap(m => {
+      if (editEnd <= m.start) return [{...m, start: m.start + shift}];
+      if (prefix < m.start + m.model.length + 1) return [];
+      return [m];
+    }), value);
   }
   lastValue = value;
+}
+
+// Replace value[from, to) with text when the edit is known exactly (choosing or
+// removing a mention), moving later mentions and dropping any the edit overlaps.
+function editComposer(from, to, text) {
+  const value = input.value;
+  input.value = value.slice(0, from) + text + value.slice(to);
+  lastValue = input.value;
+  const shift = text.length - (to - from);
+  mentions = validMentions(mentions.flatMap(m => {
+    if (m.start >= to) return [{...m, start: m.start + shift}];
+    if (m.start + m.model.length + 1 <= from) return [m];
+    return [];
+  }), input.value);
 }
 
 function setComposerText(value, saved) {
   input.value = value;
   lastValue = value;
-  mention = validMention(saved, value);
+  mentions = validMentions(saved, value);
   dismissedAt = -1;
   closeSuggestions();
-  showMention();
+  showMentions();
 }
 
 function saveDraft() {
   const thread = activeThread();
   thread.draft = input.value;
-  if (mention) thread.draftMention = {...mention};
-  else delete thread.draftMention;
+  delete thread.draftMention; // Single-mention drafts from earlier versions.
+  if (mentions.length) thread.draftMentions = mentions.map(m => ({...m}));
+  else delete thread.draftMentions;
   save();
 }
 
-function showMention() {
-  if (mention) {
-    const label = document.createElement("b");
-    label.textContent = "@" + mention.model;
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.textContent = "×";
-    remove.title = "Remove mention";
-    remove.setAttribute("aria-label", "Remove @" + mention.model + " mention");
-    remove.disabled = pending;
-    remove.onclick = removeMention;
-    mentionChip.replaceChildren("This message → ", label, remove);
+function showMentions() {
+  if (mentions.length) {
+    const parts = ["This message → "];
+    for (const m of mentions) {
+      const label = document.createElement("b");
+      label.textContent = "@" + m.model;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = "×";
+      remove.title = "Remove mention";
+      remove.setAttribute("aria-label", "Remove @" + m.model + " mention");
+      remove.disabled = pending;
+      remove.onclick = () => removeMention(m.model);
+      parts.push(label, remove);
+    }
+    mentionChip.replaceChildren(...parts);
   } else {
     mentionChip.replaceChildren();
   }
   updateComposer(activeThread().recipients);
 }
 
-function removeMention() {
-  if (!mention || pending) return;
-  const {start, model} = mention;
+function removeMention(model) {
+  const m = mentions.find(m => m.model === model);
+  if (!m || pending) return;
   const value = input.value;
-  let end = start + model.length + 1;
+  let end = m.start + model.length + 1;
   if (value[end] === " ") end++;
-  mention = null;
-  input.value = value.slice(0, start) + value.slice(end);
-  lastValue = input.value;
-  input.setSelectionRange(start, start);
+  editComposer(m.start, end, "");
+  input.setSelectionRange(m.start, m.start);
   saveDraft();
-  showMention();
+  showMentions();
   input.focus();
 }
 
@@ -239,7 +272,7 @@ function closeSuggestions() {
 
 // Suggest models while the caret is in an "@word" token that starts a word.
 function updateSuggestions() {
-  if (mention || pending || input.selectionStart !== input.selectionEnd) return closeSuggestions();
+  if (pending || input.selectionStart !== input.selectionEnd) return closeSuggestions();
   const caret = input.selectionStart;
   const value = input.value;
   const before = /(?:^|\s)@([\p{L}\p{N}]*)$/u.exec(value.slice(0, caret));
@@ -251,7 +284,9 @@ function updateSuggestions() {
   if (start === dismissedAt) return closeSuggestions();
   const end = caret + /^[\p{L}\p{N}]*/u.exec(value.slice(caret))[0].length;
   const query = before[1].toLowerCase();
-  const matches = models.filter(model => readyModels.has(model) && model.toLowerCase().startsWith(query));
+  const taken = mentionedModels();
+  const matches = models.filter(model => readyModels.has(model) && !taken.includes(model) &&
+    model.toLowerCase().startsWith(query));
   if (!matches.length) return closeSuggestions();
   const previous = suggestions?.matches[suggestions.active];
   suggestions = {start, end, matches, active: Math.max(0, matches.indexOf(previous))};
@@ -268,7 +303,7 @@ function renderSuggestions() {
     const name = document.createElement("strong");
     name.textContent = "@" + model;
     const hint = document.createElement("span");
-    hint.textContent = "Only " + model + " replies";
+    hint.textContent = mentions.length ? model + " replies too" : "Only " + model + " replies";
     option.append(name, hint);
     option.onmousedown = event => event.preventDefault(); // Keep focus in the message box.
     option.onclick = () => chooseMention(model);
@@ -285,13 +320,12 @@ function chooseMention(model) {
   const value = input.value;
   const after = value.slice(end);
   const token = "@" + model + (/^\s/.test(after) ? "" : " ");
-  input.value = value.slice(0, start) + token + after;
-  lastValue = input.value;
+  editComposer(start, end, token);
   input.setSelectionRange(start + token.length, start + token.length);
-  mention = {model, start};
+  mentions = validMentions([...mentions, {model, start}], input.value);
   closeSuggestions();
   saveDraft();
-  showMention();
+  showMentions();
   input.focus();
 }
 
@@ -301,8 +335,8 @@ function updateComposer(recipients) {
     button.setAttribute("aria-pressed", recipients.includes(button.dataset.recipient));
     button.disabled = pending || !readyModels.has(button.dataset.recipient);
   }
-  // A mention overrides the default recipients for this message only.
-  const target = mention ? messageRecipients(activeThread()) : recipients;
+  // Mentions override the default recipients for this message only.
+  const target = mentions.length ? messageRecipients(activeThread()) : recipients;
   const send = $("#send");
   send.disabled = pending || mode === "offline" || !target.length;
   send.textContent = pending ? "Sending…" : !target.length ? "Send" :
@@ -374,7 +408,7 @@ chatSearch.oninput = () => {
 function render(messageIndex) {
   const thread = activeThread();
   $("#breadcrumb").textContent = thread.title;
-  setComposerText(thread.draft || "", thread.draftMention);
+  setComposerText(thread.draft || "", thread.draftMentions ?? thread.draftMention);
   $("#welcome").hidden = thread.messages.length > 0;
   renderThreads();
   const log = $("#log");
@@ -684,10 +718,10 @@ for (const button of modelButtons) {
   });
 }
 input.oninput = () => {
-  const hadMention = mention?.model;
-  trackMention();
+  const hadMentions = mentionedModels().join();
+  trackMentions();
   saveDraft();
-  if (mention?.model !== hadMention) showMention();
+  if (mentionedModels().join() !== hadMentions) showMentions();
   updateSuggestions();
 };
 input.addEventListener("click", updateSuggestions);
@@ -730,7 +764,7 @@ $(".compose form").onsubmit = async event => {
   event.preventDefault();
   const thread = activeThread();
   const content = input.value.trim();
-  // The mention routes this turn only; thread.recipients stays the chat default.
+  // Mentions route this turn only; thread.recipients stays the chat default.
   const recipients = messageRecipients(thread);
   if (!content || pending || mode === "offline" || !recipients.length) return;
   const history = thread.messages.slice();
@@ -740,7 +774,8 @@ $(".compose form").onsubmit = async event => {
   thread.messages.push(turn);
   thread.draft = "";
   delete thread.draftMention;
-  mention = null;
+  delete thread.draftMentions;
+  mentions = [];
   save();
   note("Waiting for " + recipients.join(" and ") + "…");
   render();
