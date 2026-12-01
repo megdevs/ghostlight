@@ -37,4 +37,4 @@ Put these files together at the root of the ZIP:
 | Artwork and font | `Ghostlight.ico`, `ghostlight-icon.png`, `Gloock-Regular.ttf` |
 | Instructions and notices | `README.md`, `marked-LICENSE.md`, `Gloock-OFL.txt`, `launcher-LICENSE.txt` |
 
-Keep `GhostlightLauncher.cs` and `.gitignore` in the development repository. Use the file list above to package the release. Browser conversations and drafts, provider sign-ins, and Gemini credentials are stored separately from the archive.
+Keep `GhostlightLauncher.cs`, `.gitignore` and `tools/` in the development repository. To package the release, build `Ghostlight.exe`, then run `python tools/build_release.py --version 1.0.0` from the repository root. It reads the table above and writes `dist/Ghostlight-1.0.0.zip`, and stops if any listed file is missing. Browser conversations and drafts, provider sign-ins, and Gemini credentials are stored separately from the archive.
