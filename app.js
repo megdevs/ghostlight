@@ -22,6 +22,9 @@ for (const button of themeButtons) {
 }
 
 const storeKey = "model-chat.workspace.v1";
+const backupVersion = 1;
+let storedWorkspace;
+let emptyPlaceholder;
 const modelButtons = document.querySelectorAll("#model button");
 const models = Array.from(modelButtons, button => button.dataset.recipient);
 const input = $("#message");
@@ -52,6 +55,7 @@ function loadWorkspace() {
           [models.includes(thread.recipient) ? thread.recipient : "GPT"];
         delete thread.recipient;
       }
+      storedWorkspace = value;
       return saved;
     }
     throw new Error("Invalid workspace");
@@ -59,9 +63,13 @@ function loadWorkspace() {
   const thread = newThread();
   const legacy = JSON.parse(localStorage.getItem("model-chat.messages") || "[]");
   if (Array.isArray(legacy) && legacy.length) {
+    thread.id = "legacy-conversation";
     thread.messages = legacy;
     thread.title = legacy.find(m => m.role === "user")?.content.slice(0, 48) || "Earlier conversation";
+  } else {
+    emptyPlaceholder = thread;
   }
+  storedWorkspace = null;
   return {active: thread.id, threads: [thread]};
 }
 
@@ -82,11 +90,17 @@ function activeThread() {
 function save() {
   if (!storageEnabled) return;
   try {
-    localStorage.setItem(storeKey, JSON.stringify(workspace));
+    writeWorkspace(workspace);
   } catch {
     storageEnabled = false;
     statusLine.textContent = "Browser storage is unavailable. This session is temporary.";
   }
+}
+
+function writeWorkspace(next) {
+  const serialized = JSON.stringify(next);
+  localStorage.setItem(storeKey, serialized);
+  storedWorkspace = serialized;
 }
 
 function note(text = "") {
@@ -176,6 +190,8 @@ function render() {
   $("#rename-thread").disabled = pending || !storageEnabled;
   $("#delete-thread").disabled = pending || !storageEnabled;
   $("#new").disabled = pending;
+  $("#backup-chats").disabled = pending;
+  $("#choose-backup").disabled = pending;
   input.readOnly = pending;
   $("#starters").hidden = pending;
 }
@@ -196,7 +212,7 @@ $("#delete-thread").onclick = () => {
   if (!remaining.length) remaining.push(newThread());
   const next = {active: remaining[0].id, threads: remaining};
   try {
-    localStorage.setItem(storeKey, JSON.stringify(next));
+    writeWorkspace(next);
   } catch {
     note("Could not save the deletion. Your conversation is still here.");
     return;
@@ -205,6 +221,224 @@ $("#delete-thread").onclick = () => {
   render();
   note("Conversation deleted.");
   input.focus();
+};
+
+const restoreDialog = $("#restore-dialog");
+const restoreButton = $("#confirm-restore");
+const fileInput = $("#backup-file");
+let restorePlan;
+let previewRequest;
+
+function invalidBackup() {
+  throw new Error("This file is not a valid Ghostlight backup. Choose a JSON file exported by Back up chats.");
+}
+
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function validRecipients(value) {
+  return Array.isArray(value) && value.every(name => models.includes(name)) &&
+    new Set(value).size === value.length;
+}
+
+// Explicitly copy conversation fields so unrelated storage and provider settings
+// never become part of the backup or get written back during a restore.
+function backupMessage(message) {
+  if (!isRecord(message) || typeof message.content !== "string") invalidBackup();
+  const {role, content} = message;
+  if (role === "user") {
+    if (validRecipients(message.recipients) && message.recipients.length) {
+      return {role, content, recipients: message.recipients};
+    }
+    if (message.recipients === undefined && (models.includes(message.recipient) || message.recipient === "Both")) {
+      return {role, content, recipient: message.recipient};
+    }
+  }
+  if (role === "assistant" && models.includes(message.author)) {
+    const reply = {role, content, author: message.author};
+    if (message.mode !== undefined) {
+      if (message.mode !== "demo" && message.mode !== "live") invalidBackup();
+      reply.mode = message.mode;
+    }
+    return reply;
+  }
+  invalidBackup();
+}
+
+function backupThread(thread) {
+  if (!isRecord(thread) || typeof thread.id !== "string" || !thread.id.trim() ||
+      typeof thread.title !== "string" || typeof thread.draft !== "string" ||
+      !validRecipients(thread.recipients) || !Array.isArray(thread.messages) ||
+      (thread.customTitle !== undefined && typeof thread.customTitle !== "boolean")) invalidBackup();
+  const {id, title, draft, recipients} = thread;
+  const copy = {id, title, draft, recipients, messages: thread.messages.map(backupMessage)};
+  if (thread.customTitle) copy.customTitle = true;
+  if (thread.restoredFrom !== undefined) {
+    const source = thread.restoredFrom;
+    if (!isRecord(source) || typeof source.id !== "string" || !source.id.trim() ||
+        typeof source.digest !== "string" || !/^[a-f0-9]{64}$/.test(source.digest)) invalidBackup();
+    copy.restoredFrom = {id: source.id, digest: source.digest};
+  }
+  return copy;
+}
+
+function readBackup(source) {
+  let data;
+  try { data = JSON.parse(source); } catch { invalidBackup(); }
+  if (!isRecord(data) || !Number.isInteger(data.version)) invalidBackup();
+  if (data.version !== backupVersion) throw new Error("This backup version is unsupported. Try opening it with a newer version of Ghostlight.");
+  if (typeof data.exportedAt !== "string" || !Number.isFinite(Date.parse(data.exportedAt)) ||
+      !Array.isArray(data.threads)) invalidBackup();
+  const threads = data.threads.map(backupThread);
+  const ids = new Set(threads.map(thread => thread.id));
+  if (ids.size !== threads.length || (threads.length ? !ids.has(data.active) : data.active !== null)) invalidBackup();
+  return {threads, active: data.active};
+}
+
+function conversationContent(thread) {
+  const {id, restoredFrom, ...content} = backupThread(thread);
+  // Compare legacy recipient labels with their equivalent current selections.
+  content.messages = content.messages.map(message => {
+    if (message.role !== "user" || message.recipients) return message;
+    return {role: message.role, content: message.content,
+      recipients: message.recipient === "Both" ? ["GPT", "Claude"] : [message.recipient]};
+  });
+  return JSON.stringify(content);
+}
+
+async function conversationDigest(content) {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(content));
+  return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function savedThreads() {
+  const thread = workspace.threads[0];
+  if (storedWorkspace === null && workspace.threads.length === 1 && thread === emptyPlaceholder &&
+      !thread.messages.length && !thread.draft && !thread.customTitle &&
+      thread.recipients.length === 1 && thread.recipients[0] === "GPT") return [];
+  return workspace.threads;
+}
+
+async function planRestore(backup) {
+  const existing = savedThreads();
+  const threads = existing.slice();
+  const localById = new Map(existing.map(thread => [thread.id, thread]));
+  const restored = new Set(existing.filter(thread => thread.restoredFrom)
+    .map(({restoredFrom}) => JSON.stringify([restoredFrom.id, restoredFrom.digest])));
+  const reservedIds = new Set([...localById.keys(), ...backup.threads.map(thread => thread.id)]);
+  const counts = {added: 0, skipped: 0, copies: 0};
+  for (const thread of backup.threads) {
+    const local = localById.get(thread.id);
+    const content = conversationContent(thread);
+    if (local && conversationContent(local) === content) {
+      counts.skipped++;
+      continue;
+    }
+    if (local || restored.size) {
+      const digest = await conversationDigest(content);
+      const source = JSON.stringify([thread.id, digest]);
+      if (restored.has(source)) {
+        counts.skipped++;
+        continue;
+      }
+      if (local) {
+        let id;
+        do { id = crypto.randomUUID(); } while (reservedIds.has(id));
+        reservedIds.add(id);
+        threads.push({...thread, id, title: thread.title + " (restored copy)",
+          customTitle: true, restoredFrom: {id: thread.id, digest}});
+        counts.copies++;
+        continue;
+      }
+    }
+    threads.push(thread);
+    counts.added++;
+  }
+  return {counts, next: {threads, active: existing.length ? workspace.active : backup.active}};
+}
+
+$("#backup-chats").onclick = () => {
+  const status = $("#manage-status");
+  status.hidden = true;
+  try {
+    const threads = savedThreads().map(backupThread);
+    const now = new Date();
+    const day = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"),
+      String(now.getDate()).padStart(2, "0")].join("-");
+    const data = {version: backupVersion, exportedAt: now.toISOString(),
+      active: threads.length ? workspace.active : null, threads};
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], {type: "application/json"}));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "ghostlight-backup-" + day + ".json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch {
+    status.textContent = "Could not back up these chats. Your conversations are still here.";
+    status.hidden = false;
+  }
+};
+
+function restoreError(message) {
+  const error = $("#restore-error");
+  error.textContent = message;
+  error.hidden = false;
+}
+
+$("#choose-backup").onclick = () => fileInput.click();
+fileInput.onchange = async () => {
+  const file = fileInput.files[0];
+  fileInput.value = "";
+  if (!file || pending) return;
+  $("#restore-summary").textContent = "Reading backup…";
+  $("#restore-counts").hidden = true;
+  $("#restore-error").hidden = true;
+  restoreButton.hidden = true;
+  restorePlan = null;
+  restoreDialog.showModal();
+  const request = {};
+  previewRequest = request;
+  try {
+    const backup = readBackup(await file.text());
+    const plan = await planRestore(backup);
+    if (previewRequest !== request || !restoreDialog.open) return;
+    restorePlan = plan;
+    for (const [name, count] of Object.entries(plan.counts)) $("#restore-" + name).textContent = count;
+    $("#restore-summary").textContent = "Review the changes before restoring.";
+    $("#restore-counts").hidden = false;
+    restoreButton.hidden = false;
+  } catch (error) {
+    if (previewRequest !== request || !restoreDialog.open) return;
+    $("#restore-summary").textContent = "The backup could not be loaded.";
+    restoreError(error.message);
+  }
+};
+
+$("#cancel-restore").onclick = () => restoreDialog.close();
+restoreButton.onclick = () => {
+  if (!restorePlan) return;
+  const {counts, next} = restorePlan;
+  if (counts.added || counts.copies) {
+    try {
+      if (storedWorkspace === undefined || localStorage.getItem(storeKey) !== storedWorkspace) {
+        restoreError("The saved workspace could not be verified. Reload Ghostlight before trying again.");
+        return;
+      }
+      writeWorkspace(next);
+    } catch (error) {
+      restoreError(error.name === "QuotaExceededError"
+        ? "Browser storage is full. Free up space and try again. Your existing chats are unchanged."
+        : "Could not write to browser storage. Check its settings and try again. Your existing chats are unchanged.");
+      return;
+    }
+    workspace = next;
+    storageEnabled = true;
+    render();
+  }
+  restorePlan = null;
+  restoreDialog.close();
+  note(counts.added || counts.copies ? "Chats restored." : "No new chats to restore.");
 };
 
 $("#new").onclick = () => {
@@ -278,13 +512,14 @@ $(".compose form").onsubmit = async event => {
     input.focus();
   }
 };
-const panel = $("dialog");
+const panel = $("#connection-dialog");
 const keyField = $("#gemini-key");
 const checking = new Set();
 let checkingServer = false;
 let panelShown = false;
 
 function showConnection() {
+  if (restoreDialog.open) return;
   panelShown = true;
   if (!panel.open) panel.showModal();
 }
