@@ -8,8 +8,17 @@ If Ghostlight says Windows blocked some of its files, delete the extracted folde
 
 Ghostlight checks for existing connections on launch and opens **Connect models** when a provider needs setup. You can start chatting as soon as one provider is connected. Select **Done** to close the panel and use **Connect models** in the workspace header to return later.
 
-- **GPT and Claude** use the existing Codex and Claude Code subscription sign-ins. Select **Sign in**, or **Install and sign in** if the client is missing, and follow the prompts in the window that opens.
+- **GPT and Claude** use your ChatGPT and Claude subscriptions through the Codex and Claude Code clients. Select **Sign in**, or **Install and sign in** if the client is missing, and follow the prompts in the window that opens. Ghostlight keeps these sign-ins in its own folder, `%APPDATA%\Ghostlight\accounts`, so they are separate from Codex or Claude Code in your terminal: you can use a different account in each, and signing in or out in one doesn't affect the other.
 - **Gemini** offers **Get a Gemini key** to open Google AI Studio in your browser. Enter the key in the masked **Paste key** field and select **Connect Gemini**. Ghostlight makes a short test request before saving the key to Windows Credential Manager for your Windows user. An existing Ghostlight credential is reused. An existing GEMINI_API_KEY environment variable still works when no credential is saved.
+
+### Sign out or change account
+
+Open **Connect models** to manage a connected model:
+
+- **Sign out** signs Ghostlight out of GPT or Claude. **Change account** signs out and then opens the sign-in window so you can sign in with another account. If your browser signs you straight back in to the same account, sign out on the ChatGPT or Claude website first, or finish sign-in in a private window.
+- **Replace key** connects Gemini with a different API key, and **Remove key** deletes Ghostlight's saved key from Windows Credential Manager. If the GEMINI_API_KEY environment variable is set, Gemini stays connected with it until you remove the variable in Windows settings.
+
+Earlier versions of Ghostlight used your Codex and Claude Code terminal sign-ins directly. After updating, sign in to GPT and Claude once in **Connect models**.
 
 ## Chat
 
@@ -30,7 +39,7 @@ python server.py --open-browser          # local simulation in your browser, no 
 python server.py --live --open-browser   # real providers in your browser
 ```
 
-Each run picks a free port and opens a one-time sign-in link, so open Ghostlight through the printed or opened link rather than by typing the address. Add `--data-dir <folder>` to keep test chats away from your real ones.
+Each run picks a free port and opens a one-time sign-in link, so open Ghostlight through the printed or opened link rather than by typing the address. Add `--data-dir <folder>` to keep test chats and GPT and Claude sign-ins away from your real ones. The Gemini key in Windows Credential Manager is shared.
 
 To run the desktop window from source, install the build requirements (below) and run `python launch.py`. Add `--demo` for simulated replies, and `--debug` for developer tools.
 
@@ -61,4 +70,4 @@ The ZIP holds `Ghostlight.exe` and its `_internal` folder from PyInstaller, `THI
 | Artwork and font | `Ghostlight.ico`, `ghostlight-icon.png`, `Gloock-Regular.ttf` | bundled |
 | Instructions and notices | `README.md`, `marked-LICENSE.md`, `Gloock-OFL.txt` | archive root |
 
-Keep `launch.py`, `server.py`, `requirements-build.txt`, `.gitignore` and `tools/` in the development repository. Saved chats, provider sign-ins and Gemini credentials are stored separately from the archive.
+Keep `launch.py`, `server.py`, `requirements-build.txt`, `.gitignore` and `tools/` in the development repository. Saved chats and GPT and Claude sign-ins are kept in `%APPDATA%\Ghostlight`, and the Gemini key in Windows Credential Manager, separately from the archive.
