@@ -21,7 +21,9 @@ ROOT = Path(__file__).resolve().parent.parent
 SECTION = "## Windows release archive"
 BUILD = ROOT / "build"
 APP_NAME = "Ghostlight"
-RUNTIME_ROOT = "pywebview"  # Every bundled third-party package is a dependency of this one.
+# Every bundled third-party package is one of these or one of their dependencies.
+# Add a package here when the app starts importing it, so its license is included.
+RUNTIME_ROOTS = ("pywebview", "pypdf")
 NOTICES = "THIRD-PARTY-NOTICES.txt"
 MIT_TEXT = """Copyright (c) {holder}
 
@@ -69,10 +71,10 @@ def release_files(readme: Path) -> dict:
 
 
 def runtime_distributions() -> list:
-    """The bundled third-party distributions: pywebview and its installed requirements."""
+    """The bundled third-party distributions: RUNTIME_ROOTS and their installed requirements."""
     from packaging.requirements import Requirement
 
-    seen, queue = {}, [RUNTIME_ROOT]
+    seen, queue = {}, list(RUNTIME_ROOTS)
     while queue:
         name = queue.pop()
         dist = metadata.distribution(name)
