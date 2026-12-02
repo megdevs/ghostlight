@@ -10,7 +10,31 @@ for _stream in ("stdout", "stderr"):
     if getattr(sys, _stream) is None:
         setattr(sys, _stream, open(os.devnull, "w", encoding="utf-8"))
 
-import webview  # noqa: E402  (after the stream fix above)
+
+
+def unblock_bundle():
+    """Remove the "downloaded from the internet" mark from the app's DLLs.
+
+    Windows marks every file extracted from a downloaded ZIP with a Zone.Identifier
+    stream, and .NET Framework refuses to load assemblies that carry it. pythonnet then
+    fails with "Failed to resolve Python.Runtime.Loader.Initialize". This must run
+    before pywebview loads pythonnet. Files we cannot change are left as they are.
+    """
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return
+    bundle = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
+    for folder, _, names in os.walk(bundle):
+        for name in names:
+            if name.lower().endswith((".dll", ".exe")):
+                try:
+                    os.remove(os.path.join(folder, name) + ":Zone.Identifier")
+                except OSError:  # No mark, or a read-only folder.
+                    pass
+
+
+unblock_bundle()
+
+import webview  # noqa: E402  (after the stream fix and unblock above)
 
 import server  # noqa: E402
 
@@ -125,6 +149,56 @@ def enable_context_menu(window):
         pass
 
 
+NETFX_472_RELEASE = 461808  # pythonnet 3 needs .NET Framework 4.7.2 or later.
+WEBVIEW2_KEY = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+
+
+def netfx_release():
+    """The installed .NET Framework 4.x release number, or 0 when it cannot be read."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r"SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full") as key:
+            return int(winreg.QueryValueEx(key, "Release")[0])
+    except (OSError, ValueError):
+        return 0
+
+
+def webview2_installed():
+    import winreg
+    paths = [(winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_KEY}"),
+             (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_KEY}"),
+             (winreg.HKEY_CURRENT_USER, rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_KEY}")]
+    for root, path in paths:
+        try:
+            with winreg.OpenKey(root, path) as key:
+                version = str(winreg.QueryValueEx(key, "pv")[0])
+            if version and version != "0.0.0.0":
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def window_error_advice(error):
+    """Say what most likely stopped the window from opening, and what to do about it."""
+    text = str(error)
+    if "Python.Runtime" in text or "clr" in text.lower() or "pythonnet" in text.lower():
+        release = netfx_release()
+        if release and release < NETFX_472_RELEASE:
+            return ("Ghostlight could not open its window because this PC has an older .NET Framework. "
+                    "Install .NET Framework 4.8 from Microsoft (or run Windows Update), then reopen Ghostlight.")
+        return ("Ghostlight could not open its window because Windows blocked some of its files, "
+                "which happens with files unzipped from a download.\n\n"
+                "Delete the Ghostlight folder, right-click the downloaded ZIP, choose Properties, tick "
+                "Unblock, click OK, then extract it again. If that does not help, make sure "
+                ".NET Framework 4.8 is installed.")
+    if not webview2_installed():
+        return ("Ghostlight could not open its window because the Microsoft Edge WebView2 Runtime "
+                "is not installed. Install it from Microsoft, then reopen Ghostlight.")
+    return "Ghostlight could not open its window."
+
+
 def main():
     instance = claim_single_instance()
     if instance is None:
@@ -143,8 +217,7 @@ def main():
     try:
         webview.start(private_mode=True, debug="--debug" in sys.argv[1:])
     except Exception as error:
-        show_error("Ghostlight could not open its window. Install or repair the Microsoft Edge WebView2 "
-                   f"Runtime, then reopen Ghostlight.\n\n{error}")
+        show_error(f"{window_error_advice(error)}\n\nDetails: {error}")
         return 1
     finally:
         httpd.shutdown()
