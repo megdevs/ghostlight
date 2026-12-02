@@ -42,8 +42,10 @@ function availableRecipients(preferred) {
   return firstReady ? [firstReady] : [];
 }
 
+const defaultRecipient = "Claude";
+
 function newThread() {
-  return {id: crypto.randomUUID(), title: "New conversation", recipients: ["GPT"], draft: "", messages: []};
+  return {id: crypto.randomUUID(), title: "New conversation", recipients: [defaultRecipient], draft: "", messages: []};
 }
 
 async function loadWorkspace() {
@@ -369,8 +371,10 @@ function updateComposer(recipients) {
   // Mentions override the default recipients for this message only.
   const target = mentions.length ? messageRecipients(activeThread()) : recipients;
   const send = $("#send");
-  send.disabled = pending || mode === "offline" || !target.length;
-  send.textContent = pending ? "Sending…" : !target.length ? "Send" :
+  const uploading = uploadingTo(activeThread()).length > 0;
+  send.disabled = pending || mode === "offline" || !target.length || uploading;
+  $("#attach").disabled = pending || mode === "offline";
+  send.textContent = pending ? "Sending…" : uploading ? "Adding files…" : !target.length ? "Send" :
     target.length === models.length ? "Ask all 3" : "Ask " + target.join(" + ");
 }
 
@@ -460,7 +464,9 @@ function render(messageIndex) {
     meta.textContent = user ? "to " + addressed : message.mode === "demo" ? "Demo reply" : "";
     const content = user ? document.createElement("p") : replyContent(message.content);
     if (user) content.textContent = message.content;
-    body.append(heading, meta, content);
+    body.append(heading, meta);
+    if (!user || message.content) body.append(content);
+    if (user && message.attachments?.length) body.append(messageAttachments(thread, message.attachments));
     article.append(avatar, body);
     return article;
   }));
@@ -481,6 +487,8 @@ function render(messageIndex) {
   $("#choose-backup").disabled = pending;
   input.readOnly = pending;
   $("#starters").hidden = pending;
+  renderSources();
+  loadSources(thread);
 }
 
 $("#rename-thread").onclick = () => {
@@ -514,6 +522,11 @@ $("#delete-thread").onclick = async () => {
   render();
   note("Conversation deleted.");
   input.focus();
+  // The chat is gone from disk, so its sources go too.
+  sourceLists.delete(thread.id);
+  fetch(sourceURL(thread.id), {method: "DELETE"}).then(response => {
+    if (!response.ok) throw new Error();
+  }).catch(() => note("Conversation deleted, but its sources could not be removed."));
 };
 
 const restoreDialog = $("#restore-dialog");
@@ -535,6 +548,15 @@ function validRecipients(value) {
     new Set(value).size === value.length;
 }
 
+function backupAttachments(value) {
+  if (!Array.isArray(value) || !value.length) invalidBackup();
+  return value.map(item => {
+    if (!isRecord(item) || typeof item.name !== "string" || !item.name ||
+        !["image", "pdf", "text"].includes(item.type) || !Number.isInteger(item.size) || item.size < 0) invalidBackup();
+    return {name: item.name, type: item.type, size: item.size};
+  });
+}
+
 // Explicitly copy conversation fields so unrelated storage and provider settings
 // never become part of the backup or get written back during a restore.
 function backupMessage(message) {
@@ -542,7 +564,9 @@ function backupMessage(message) {
   const {role, content} = message;
   if (role === "user") {
     if (validRecipients(message.recipients) && message.recipients.length) {
-      return {role, content, recipients: message.recipients};
+      const copy = {role, content, recipients: message.recipients};
+      if (message.attachments !== undefined) copy.attachments = backupAttachments(message.attachments);
+      return copy;
     }
     if (message.recipients === undefined && (models.includes(message.recipient) || message.recipient === "Both")) {
       return {role, content, recipient: message.recipient};
@@ -608,8 +632,8 @@ async function conversationDigest(content) {
 function savedThreads() {
   const thread = workspace.threads[0];
   if (storedWorkspace === null && workspace.threads.length === 1 && thread === emptyPlaceholder &&
-      !thread.messages.length && !thread.draft && !thread.customTitle &&
-      thread.recipients.length === 1 && thread.recipients[0] === "GPT") return [];
+      !thread.messages.length && !thread.draft && !thread.customTitle && !thread.draftAttachments?.length &&
+      thread.recipients.length === 1 && thread.recipients[0] === defaultRecipient) return [];
   return workspace.threads;
 }
 
@@ -737,7 +761,7 @@ restoreButton.onclick = async () => {
 
 $("#new").onclick = () => {
   let thread = activeThread();
-  if (thread.messages.length || thread.draft || thread.customTitle) {
+  if (thread.messages.length || thread.draft || thread.customTitle || thread.draftAttachments?.length) {
     thread = newThread();
     workspace.threads.unshift(thread);
     workspace.active = thread.id;
@@ -798,21 +822,384 @@ document.querySelectorAll("[data-prompt]").forEach(button => {
   button.onclick = () => { input.value = button.dataset.prompt; input.oninput(); input.focus(); };
 });
 
+// Sources are files added to a chat. The server keeps each thread's files in their own
+// folder and models open them when a message needs them. Attaching a file adds it to the
+// thread's sources and marks it on the message being written; Add files in the Sources
+// panel adds it without marking a message.
+const sourceLimit = 10 * 1024 * 1024;
+const attachLimit = 20;
+const sourceFile = $("#source-file");
+const sourcesPanel = $("#sources-panel");
+const sourcesButton = $("#sources-button");
+const attachmentList = $("#attachments");
+const viewer = $("#source-viewer");
+const sourceLists = new Map();  // Thread id → [{name, type, size}] as the server last reported.
+const uploads = new Set();      // {thread, name, attach} for files still being sent.
+let pickerAttaches = true;      // What the open file picker is for: attaching, or only adding sources.
+
+function sourceURL(threadId, name) {
+  return "/api/sources/" + encodeURIComponent(threadId) + (name === undefined ? "" : "/" + encodeURIComponent(name));
+}
+
+function uploadingTo(thread) {
+  return [...uploads].filter(upload => upload.thread === thread.id);
+}
+
+function knownSource(thread, name) {
+  const list = sourceLists.get(thread.id);
+  return list ? list.some(source => source.name === name) : undefined;  // undefined: not loaded yet.
+}
+
+function formatSize(size) {
+  if (size < 1024) return size + " bytes";
+  return size < 1024 * 1024 ? (size / 1024).toFixed(0) + " KB" : (size / 1024 / 1024).toFixed(1) + " MB";
+}
+
+function sourceIcon(type) {
+  const icon = document.createElement("span");
+  icon.className = "source-icon";
+  icon.setAttribute("aria-hidden", "true");
+  icon.textContent = type === "pdf" ? "PDF" : type === "image" ? "IMG" : "TXT";
+  return icon;
+}
+
+function sourceVisual(threadId, source) {
+  if (source.type !== "image") return sourceIcon(source.type);
+  const image = document.createElement("img");
+  image.className = "source-thumb";
+  image.alt = "";
+  image.src = sourceURL(threadId, source.name);
+  image.onerror = () => image.replaceWith(sourceIcon("image"));
+  return image;
+}
+
+function sourceChip(thread, source, {onRemove, removeLabel} = {}) {
+  const chip = document.createElement("li");
+  chip.className = "chip";
+  chip.dataset.name = source.name;
+  const open = document.createElement("button");
+  open.type = "button";
+  open.className = "chip-open";
+  open.title = source.name + " · " + formatSize(source.size);
+  const name = document.createElement("span");
+  name.className = "chip-name";
+  name.textContent = source.name;
+  open.append(sourceVisual(thread.id, source), name);
+  open.onclick = () => openSource(thread, source);
+  chip.append(open);
+  if (onRemove) {
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "chip-remove";
+    remove.textContent = "×";
+    remove.setAttribute("aria-label", removeLabel);
+    remove.title = removeLabel;
+    remove.disabled = pending;
+    remove.onclick = onRemove;
+    chip.append(remove);
+  }
+  return chip;
+}
+
+function messageAttachments(thread, attachments) {
+  const list = document.createElement("ul");
+  list.className = "message-attachments";
+  list.setAttribute("aria-label", "Attached files");
+  list.append(...attachments.map(source => sourceChip(thread, source)));
+  return list;
+}
+
+// Show which sent attachments are still sources. Removed ones stay listed, struck through.
+function markRemovedAttachments(thread) {
+  for (const chip of document.querySelectorAll(".message-attachments .chip")) {
+    const removed = knownSource(thread, chip.dataset.name) === false;
+    chip.classList.toggle("removed", removed);
+    const open = chip.querySelector(".chip-open");
+    open.disabled = removed;
+    open.title = removed ? chip.dataset.name + " was removed from this chat's sources" : open.title;
+  }
+}
+
+function renderAttachments() {
+  const thread = activeThread();
+  const chips = (thread.draftAttachments ?? []).map(source => sourceChip(thread, source, {
+    onRemove: () => removeAttachment(source.name),
+    removeLabel: "Remove " + source.name + " from this message",
+  }));
+  for (const upload of uploadingTo(thread).filter(upload => upload.attach)) {
+    const chip = document.createElement("li");
+    chip.className = "chip uploading";
+    const name = document.createElement("span");
+    name.className = "chip-name";
+    name.textContent = upload.name + " · Adding…";
+    chip.append(sourceIcon(upload.type), name);
+    chips.push(chip);
+  }
+  attachmentList.replaceChildren(...chips);
+  attachmentList.hidden = !chips.length;
+  updateComposer(thread.recipients);
+}
+
+function renderSourcesPanel() {
+  const thread = activeThread();
+  const list = sourceLists.get(thread.id) ?? [];
+  $("#sources-count").textContent = list.length || "";
+  sourcesButton.setAttribute("aria-label", list.length === 1 ? "Sources, 1 file" : `Sources, ${list.length} files`);
+  $("#add-sources").disabled = pending || mode === "offline";
+  $("#sources-list").replaceChildren(...list.map(source => {
+    const row = document.createElement("li");
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "source-open";
+    const name = document.createElement("span");
+    name.textContent = source.name;
+    const detail = document.createElement("small");
+    detail.textContent = {image: "Image", pdf: "PDF", text: "Text"}[source.type] + " · " + formatSize(source.size);
+    open.append(name, detail);
+    open.onclick = () => openSource(thread, source);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "source-remove";
+    remove.textContent = "Remove";
+    remove.setAttribute("aria-label", "Remove " + source.name);
+    remove.disabled = pending;
+    remove.onclick = () => {
+      if (window.confirm(`Remove “${source.name}” from this chat? Models will no longer be able to open it.`)) {
+        deleteSource(thread, source.name);
+      }
+    };
+    row.append(sourceVisual(thread.id, source), open, remove);
+    return row;
+  }));
+}
+
+function renderSources() {
+  renderAttachments();
+  renderSourcesPanel();
+  markRemovedAttachments(activeThread());
+}
+
+async function loadSources(thread) {
+  try {
+    const response = await fetch(sourceURL(thread.id), {cache: "no-store"});
+    if (!response.ok) return;
+    sourceLists.set(thread.id, (await response.json()).sources);
+  } catch {
+    return;  // Keep what was shown; the server may be restarting.
+  }
+  if (thread === activeThread()) {
+    renderSourcesPanel();
+    markRemovedAttachments(thread);
+  }
+}
+
+function fileType(file) {
+  return file.type.startsWith("image/") ? "image" : file.type === "application/pdf" ? "pdf" : "text";
+}
+
+// Upload files to the active thread. attach also marks them on the message being written.
+async function addFiles(files, attach) {
+  const thread = activeThread();
+  files = Array.from(files);
+  if (pending || mode === "offline" || !files.length) return;
+  const problems = [];
+  const before = new Set((sourceLists.get(thread.id) ?? []).map(source => source.name));
+  const room = attachLimit - (thread.draftAttachments?.length ?? 0) - uploadingTo(thread).filter(u => u.attach).length;
+  if (attach && files.length > room) {
+    problems.push(`A message can have up to ${attachLimit} attachments.`);
+    files = files.slice(0, Math.max(0, room));
+  }
+  const added = [];  // Uploaded sources by file position, so chips keep the order files were chosen.
+  await Promise.all(files.map(async (file, index) => {
+    const label = file.name || "Pasted image";
+    if (!file.size) return problems.push(label + " is empty.");
+    if (file.size > sourceLimit) return problems.push(label + " is larger than 10 MB.");
+    const upload = {thread: thread.id, name: label, type: fileType(file), attach};
+    uploads.add(upload);
+    if (thread === activeThread()) renderAttachments();
+    try {
+      const response = await fetch(sourceURL(thread.id) + "?name=" + encodeURIComponent(file.name || "pasted-image.png"),
+        {method: "POST", headers: {"Content-Type": "application/octet-stream"}, body: file});
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || "Could not add this file.");
+      const list = sourceLists.get(thread.id) ?? [];
+      if (!list.some(source => source.name === result.name)) list.push(result);
+      sourceLists.set(thread.id, list);
+      added[index] = result;
+    } catch (error) {
+      problems.push(label + ": " + (error.message === "Failed to fetch" ? "Could not reach Ghostlight." : error.message));
+    } finally {
+      uploads.delete(upload);
+    }
+  }));
+  if (attach) {
+    for (const {name, type, size} of added.filter(Boolean)) {
+      if (thread.draftAttachments?.some(source => source.name === name)) continue;
+      // fresh: this upload created the source, so un-attaching it before sending removes it.
+      (thread.draftAttachments ??= []).push({name, type, size, ...(before.has(name) ? {} : {fresh: true})});
+    }
+    save();
+  }
+  if (thread === activeThread()) {
+    renderSources();
+    $("#sources-status").textContent = attach ? "" : problems.join(" ");
+  }
+  if (attach) note(problems.join(" · "));
+}
+
+async function deleteSource(thread, name) {
+  try {
+    const response = await fetch(sourceURL(thread.id, name), {method: "DELETE"});
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok && response.status !== 404) throw new Error(result.error || "Could not remove the source.");
+    sourceLists.set(thread.id, result.sources ?? (sourceLists.get(thread.id) ?? []).filter(s => s.name !== name));
+  } catch (error) {
+    note(error.message === "Failed to fetch" ? "Could not reach Ghostlight." : error.message);
+    return;
+  }
+  if (thread.draftAttachments?.some(source => source.name === name)) {
+    thread.draftAttachments = thread.draftAttachments.filter(source => source.name !== name);
+    save();
+  }
+  if (thread === activeThread()) renderSources();
+}
+
+function removeAttachment(name) {
+  const thread = activeThread();
+  const attachment = thread.draftAttachments?.find(source => source.name === name);
+  if (!attachment || pending) return;
+  thread.draftAttachments = thread.draftAttachments.filter(source => source !== attachment);
+  if (!thread.draftAttachments.length) delete thread.draftAttachments;
+  save();
+  renderAttachments();
+  const sent = thread.messages.some(message => message.attachments?.some(source => source.name === name));
+  if (attachment.fresh && !sent) deleteSource(thread, name);
+  input.focus();
+}
+
+async function openSource(thread, source) {
+  if (knownSource(thread, source.name) === false) return;
+  const url = sourceURL(thread.id, source.name);
+  $("#viewer-title").textContent = source.name;
+  const body = $("#viewer-body");
+  if (source.type === "image") {
+    const image = document.createElement("img");
+    image.src = url;
+    image.alt = source.name;
+    body.replaceChildren(image);
+  } else if (source.type === "pdf") {
+    const frame = document.createElement("iframe");
+    frame.src = url;
+    frame.title = source.name;
+    body.replaceChildren(frame);
+  } else {
+    const text = document.createElement("pre");
+    text.textContent = "Loading…";
+    body.replaceChildren(text);
+    fetch(url, {cache: "no-store"})
+      .then(response => response.ok ? response.text() : Promise.reject())
+      .then(content => { text.textContent = content; },
+        () => { text.textContent = "This source could not be opened. It may have been removed."; });
+  }
+  viewer.showModal();
+}
+
+$("#close-viewer").onclick = () => viewer.close();
+viewer.onclose = () => $("#viewer-body").replaceChildren();
+
+function setSourcesPanel(open) {
+  sourcesPanel.hidden = !open;
+  sourcesButton.setAttribute("aria-expanded", String(open));
+  if (open) {
+    $("#sources-status").textContent = "";
+    loadSources(activeThread());
+  }
+}
+sourcesButton.onclick = () => setSourcesPanel(sourcesPanel.hidden);
+document.addEventListener("click", event => {
+  // Opening the file picker clicks the hidden file input, which is not a click outside.
+  if (!sourcesPanel.hidden && !sourcesPanel.contains(event.target) && !sourcesButton.contains(event.target) &&
+      event.target !== sourceFile && !document.querySelector("dialog[open]")) setSourcesPanel(false);
+});
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && !sourcesPanel.hidden && !document.querySelector("dialog[open]")) {
+    setSourcesPanel(false);
+    sourcesButton.focus();
+  }
+});
+
+function chooseFiles(attach) {
+  pickerAttaches = attach;
+  sourceFile.click();
+}
+$("#attach").onclick = () => chooseFiles(true);
+$("#add-sources").onclick = () => chooseFiles(false);
+sourceFile.onchange = () => {
+  const files = Array.from(sourceFile.files);
+  sourceFile.value = "";
+  addFiles(files, pickerAttaches);
+};
+
+// Pasting a screenshot or copied files attaches them. Pastes that carry text (which some
+// apps also put on the clipboard as an image) stay ordinary text pastes.
+input.addEventListener("paste", event => {
+  const data = event.clipboardData;
+  if (!data?.files.length || data.types.includes("text/plain")) return;
+  event.preventDefault();
+  addFiles(data.files, true);
+});
+
+// Files dropped anywhere in the window are attached. Every file drop is intercepted, even
+// when Ghostlight can't take it, so the window never navigates away to the dropped file.
+const dropOverlay = $("#drop-overlay");
+let dragDepth = 0;
+const draggingFiles = event => Array.from(event.dataTransfer?.types ?? []).includes("Files");
+const canDrop = () => !pending && mode !== "offline" && !document.querySelector("dialog[open]");
+document.addEventListener("dragenter", event => {
+  if (!draggingFiles(event)) return;
+  event.preventDefault();
+  dragDepth++;
+  dropOverlay.hidden = !canDrop();
+});
+document.addEventListener("dragover", event => {
+  if (!draggingFiles(event)) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = canDrop() ? "copy" : "none";
+});
+document.addEventListener("dragleave", event => {
+  if (!draggingFiles(event)) return;
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (!dragDepth) dropOverlay.hidden = true;
+});
+document.addEventListener("drop", event => {
+  if (!draggingFiles(event)) return;
+  event.preventDefault();
+  dragDepth = 0;
+  dropOverlay.hidden = true;
+  if (canDrop()) addFiles(event.dataTransfer.files, true);
+});
+
 $(".compose form").onsubmit = async event => {
   event.preventDefault();
   const thread = activeThread();
   const content = input.value.trim();
+  const attachments = (thread.draftAttachments ?? []).map(({name, type, size}) => ({name, type, size}));
   // Mentions route this turn only; thread.recipients stays the chat default.
   const recipients = messageRecipients(thread);
-  if (!content || pending || mode === "offline" || !recipients.length) return;
+  if ((!content && !attachments.length) || pending || mode === "offline" || !recipients.length ||
+      uploadingTo(thread).length) return;
   const history = thread.messages.slice();
   const turn = {role: "user", recipients, content};
+  if (attachments.length) turn.attachments = attachments;
   pending = true;
-  if (!history.length && !thread.customTitle) thread.title = content.slice(0, 48);
+  if (!history.length && !thread.customTitle) {
+    thread.title = (content || attachments.map(a => a.name).join(", ")).slice(0, 48);
+  }
   thread.messages.push(turn);
   thread.draft = "";
   delete thread.draftMention;
   delete thread.draftMentions;
+  delete thread.draftAttachments;
   mentions = [];
   save();
   note("Waiting for " + recipients.join(" and ") + "…");
@@ -820,7 +1207,8 @@ $(".compose form").onsubmit = async event => {
   try {
     const responses = await Promise.allSettled(recipients.map(async recipient => {
       const result = await fetch("/api/chat", {method: "POST", headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({role: turn.role, content, recipient, history})});
+        body: JSON.stringify({role: turn.role, content, recipient, history, thread: thread.id,
+          ...(attachments.length ? {attachments} : {})})});
       const reply = await result.json();
       if (!result.ok) throw new Error(reply.error || "Could not send this message.");
       return reply;

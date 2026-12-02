@@ -119,3 +119,67 @@ dialog {box-sizing:border-box;width:min(460px,94vw);max-width:none;max-height:90
 [data-theme="dark"] #mention-list {background:var(--surface)}
 [data-theme="dark"] #mention-list li:hover {background:#39313c}
 [data-theme="dark"] #mention-list li[aria-selected="true"] {background:var(--amber);color:#251c13}
+
+/* Sources: files the user adds to a chat. */
+main {position:relative}
+#sources-count:empty {display:none}
+#sources-count {display:inline-block;min-width:1.5em;margin-left:4px;padding:0 5px;border-radius:9px;background:var(--accent);color:var(--paper);font-size:11px;line-height:1.6}
+#sources-button[aria-expanded="true"] {border-color:var(--accent)}
+#sources-panel {position:absolute;top:52px;right:4%;z-index:3;width:min(380px,92%);max-height:min(460px,70dvh);display:flex;flex-direction:column;
+  padding:14px 16px;background:var(--paper);border:1px solid var(--line);border-radius:14px;box-shadow:0 10px 30px #2b20322b}
+.sources-head {display:flex;align-items:center;justify-content:space-between;gap:10px}
+.sources-head h2 {margin:0;font:normal 20px Georgia,serif}
+#add-sources {border:1px solid var(--line);border-radius:8px;padding:4px 10px;font-size:13px}
+.sources-hint,#sources-status {margin:6px 0;color:var(--muted);font-size:12px}
+#sources-status:empty {display:none}
+#sources-list {list-style:none;margin:4px 0 0;padding:0;overflow-y:auto;min-height:0}
+#sources-list:empty::before {content:"No sources yet. Attach, drop or paste files to add them.";display:block;padding:10px 0;color:var(--muted);font-size:13px}
+#sources-list li {display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:10px;padding:7px 0;border-top:1px solid var(--line)}
+#sources-list .source-open {display:flex;flex-direction:column;align-items:flex-start;min-width:0;text-align:left;padding:0}
+#sources-list .source-open span {max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#sources-list small {margin:0;color:var(--muted);font-size:11px}
+#sources-list .source-remove {border:1px solid var(--line);border-radius:6px;padding:1px 8px;font-size:12px;color:#854343}
+.source-thumb {width:36px;height:36px;flex:none;border-radius:6px;object-fit:cover;background:var(--line)}
+.source-icon {display:grid;place-items:center;width:36px;height:36px;border-radius:6px;background:#e9e3ee;color:#53346b;font-size:10px;font-weight:700;letter-spacing:.04em}
+
+/* Attachment chips, in the composer and on sent messages. */
+#attachments,.message-attachments {display:flex;flex-wrap:wrap;gap:6px;list-style:none;margin:8px 0 0;padding:0}
+.chip {display:inline-flex;align-items:center;gap:7px;max-width:240px;padding:3px 4px 3px 3px;border:1px solid var(--line);border-radius:9px;background:var(--paper);font-size:12px}
+.chip .source-thumb,.chip .source-icon {width:28px;height:28px;font-size:9px}
+.chip .chip-name {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip button.chip-open {display:inline-flex;align-items:center;gap:7px;min-width:0;padding:0;text-align:left}
+.chip button.chip-remove {padding:0 6px;border-radius:6px;line-height:1.4}
+.chip.uploading {opacity:.65}
+.chip.failed {border-color:#c98585}
+.chip.removed {opacity:.6}
+.chip.removed .chip-name {text-decoration:line-through}
+.message-attachments .chip {padding-right:8px}
+.compose-tools {display:flex;align-items:center;gap:12px;min-width:0}
+#attach {border:1px solid var(--line);border-radius:8px;padding:3px 10px;font-size:13px;white-space:nowrap}
+
+/* Drop target over the chat while files are dragged in. */
+#drop-overlay {position:absolute;inset:8px;z-index:4;display:grid;place-items:center;border:2px dashed var(--accent);border-radius:18px;
+  background:color-mix(in srgb,var(--paper) 88%,transparent);pointer-events:none}
+#drop-overlay p {margin:0;padding:12px 18px;border-radius:12px;background:var(--paper);font:normal 22px Georgia,serif}
+
+#source-viewer {width:min(900px,94vw);height:min(760px,90dvh);padding:16px 18px}
+#source-viewer[open] {display:flex;flex-direction:column}
+.viewer-head {display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
+.viewer-head h2 {font-size:18px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#close-viewer {border:1px solid var(--line);border-radius:8px;padding:4px 12px}
+#viewer-body {flex:1;min-height:0;overflow:auto;display:flex}
+#viewer-body img {max-width:100%;max-height:100%;margin:auto;object-fit:contain}
+#viewer-body iframe {flex:1;width:100%;border:0;border-radius:8px;background:#fff}
+#viewer-body pre {flex:1;margin:0;padding:12px;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.5 Consolas,monospace;background:#efeaf1;border-radius:8px}
+
+[data-theme="dark"] #sources-panel {background:var(--surface)}
+[data-theme="dark"] .source-icon {background:#39313c;color:var(--accent)}
+[data-theme="dark"] .chip {background:var(--surface)}
+[data-theme="dark"] #attachments .chip {background:var(--paper)}
+[data-theme="dark"] #sources-list .source-remove {color:#e5a7a2}
+[data-theme="dark"] #sources-count {background:var(--amber);color:#251c13}
+[data-theme="dark"] #viewer-body pre {background:#39313c}
+@media(max-width:700px) {
+  #sources-panel {top:46px;right:4%;left:4%;width:auto}
+  .compose-tools span {display:none}
+}
