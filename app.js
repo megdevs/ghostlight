@@ -856,23 +856,43 @@ function showConnection() {
 $("#info").onclick = showConnection;
 $("#connection").onclick = showConnection;
 $("#close").onclick = () => panel.close();
-panel.onclose = () => { keyField.value = ""; };
+panel.onclose = () => {
+  keyField.value = "";
+  // Fold away an unused "Replace key" form while Gemini is still connected.
+  if (readyModels.has("Gemini") && mode === "live" && !checking.has("Gemini")) {
+    $("#gemini-setup").hidden = true;
+    modelAction("Gemini", "switch").hidden = false;
+  }
+};
 $("#check-models").onclick = connect;
 
 function modelRow(name) {
   return document.querySelector(`[data-provider="${name}"]`);
 }
 
-function showModelStatus(name, state, message) {
-  if (state === "ready") readyModels.add(name);
+function modelAction(name, action) {
+  return modelRow(name).querySelector(`[data-action="${action}"]`);
+}
+
+function setModelBusy(name, busy) {
+  for (const button of modelRow(name).querySelectorAll("button")) button.disabled = busy;
+}
+
+// status: {state, message, removable}. removable means Ghostlight holds a sign-in or key it can remove.
+function showModelStatus(name, status) {
+  const ready = status.state === "ready";
+  if (ready) readyModels.add(name);
   else readyModels.delete(name);
-  const row = modelRow(name);
-  row.querySelector("p").textContent = message;
-  const setup = row.querySelector("form, button");
-  setup.hidden = state === "ready" || (name !== "Gemini" && state === "error");
-  if (name !== "Gemini") {
-    setup.textContent = state === "missing" ? "Install and sign in" : "Sign in";
+  modelRow(name).querySelector("p").textContent = status.message;
+  if (name === "Gemini") {
+    $("#gemini-setup").hidden = ready;
+  } else {
+    const signIn = modelAction(name, "connect");
+    signIn.hidden = ready || status.state === "error";
+    signIn.textContent = status.state === "missing" ? "Install and sign in" : "Sign in";
   }
+  modelAction(name, "switch").hidden = !ready;
+  modelAction(name, "disconnect").hidden = !status.removable;
   $("#details").textContent = readyModels.size ? "You can chat with any connected model." :
     "Connect a model to start chatting.";
   updateComposer(activeThread().recipients);
@@ -882,57 +902,80 @@ async function checkModel(name) {
   if (checking.has(name)) return;
   checking.add(name);
   const row = modelRow(name);
-  const button = row.querySelector("button");
-  button.disabled = true;
+  setModelBusy(name, true);
   try {
     const response = await fetch("/api/models/" + name);
     if (!response.ok) throw new Error();
     const status = await response.json();
-    showModelStatus(name, status.state, status.message);
+    showModelStatus(name, status);
     if (status.state !== "ready" && !panelShown) showConnection();
   } catch {
     row.querySelector("p").textContent = "Could not check the connection. Use Check again to retry.";
     if (!panelShown) showConnection();
   } finally {
     checking.delete(name);
-    button.disabled = false;
+    setModelBusy(name, false);
   }
 }
 
-async function connectModel(name, body) {
+// endpoint is "connect" or "disconnect". On failure, refresh the row so its buttons match
+// the real sign-in (a failed account change may have signed out), then show the error.
+async function changeModel(name, endpoint, body, progress) {
   if (checking.has(name)) return;
   checking.add(name);
-  const row = modelRow(name);
-  const button = row.querySelector("button");
-  const status = row.querySelector("p");
-  button.disabled = true;
-  status.textContent = name === "Gemini" ? "Testing the key…" :
-    "Follow the prompts in the setup window. Sign-in may open in your browser.";
+  const status = modelRow(name).querySelector("p");
+  const fallback = endpoint === "connect" ? "Could not connect. Try again." : "Could not sign out. Try again.";
+  let error = "";
+  setModelBusy(name, true);
+  status.textContent = progress;
   try {
-    const response = await fetch("/api/connect/" + name, {
+    const response = await fetch(`/api/${endpoint}/${name}`, {
       method: "POST", headers: {"Content-Type": "application/json"}, body,
       cache: "no-store",
     });
     const result = await response.json();
-    if (response.ok) showModelStatus(name, result.state, result.message);
-    else status.textContent = result.error || "Could not connect. Try again.";
+    if (response.ok) showModelStatus(name, result);
+    else error = result.error || fallback;
   } catch {
-    status.textContent = "Could not connect. Try again.";
+    error = fallback;
   } finally {
     checking.delete(name);
-    button.disabled = false;
+    setModelBusy(name, false);
+  }
+  if (error) {
+    await checkModel(name);
+    status.textContent = error;
   }
 }
 
+const signInProgress = "Follow the prompts in the setup window. Sign-in may open in your browser.";
 for (const name of ["GPT", "Claude"]) {
-  modelRow(name).querySelector("button").onclick = () => connectModel(name, "{}");
+  modelAction(name, "connect").onclick = () => changeModel(name, "connect", "{}", signInProgress);
+  modelAction(name, "switch").onclick = () => {
+    if (!window.confirm(`Sign Ghostlight out of ${name} and sign in with another account?`)) return;
+    changeModel(name, "connect", JSON.stringify({switch: true}),
+      "Signing out. Then follow the prompts in the setup window to sign in with the other account.");
+  };
+  modelAction(name, "disconnect").onclick = () => {
+    if (!window.confirm(`Sign Ghostlight out of ${name}? Other apps on this PC stay signed in.`)) return;
+    changeModel(name, "disconnect", "{}", "Signing out…");
+  };
 }
+modelAction("Gemini", "switch").onclick = () => {
+  modelAction("Gemini", "switch").hidden = true;
+  $("#gemini-setup").hidden = false;
+  keyField.focus();
+};
+modelAction("Gemini", "disconnect").onclick = () => {
+  if (!window.confirm("Remove the saved Gemini key from Ghostlight?")) return;
+  changeModel("Gemini", "disconnect", "{}", "Removing the key…");
+};
 $("#gemini-setup").onsubmit = event => {
   event.preventDefault();
   if (checking.has("Gemini")) return;
   const body = JSON.stringify({key: keyField.value});
   keyField.value = "";
-  connectModel("Gemini", body);
+  changeModel("Gemini", "connect", body, "Testing the key…");
 };
 
 async function connect() {

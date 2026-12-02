@@ -52,6 +52,9 @@ dialog {box-sizing:border-box;width:min(460px,94vw);max-width:none;max-height:90
 .provider {border-top:1px solid var(--line);padding:12px 0}
 .provider h3,.provider p {margin:0 0 4px}
 .provider button,#check-models {border:1px solid var(--line);border-radius:8px;padding:5px 10px}
+.provider-actions {display:flex;flex-wrap:wrap;gap:6px}
+.provider-actions:not(:has(button:not([hidden]))) {display:none}
+.provider-actions + #gemini-setup {margin-top:8px}
 #gemini-setup {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 8px;align-items:center}
 #gemini-setup :is(a,label) {grid-column:1/-1}
 #gemini-setup a {color:var(--accent);width:fit-content}

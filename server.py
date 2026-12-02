@@ -23,9 +23,11 @@ ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 WORKSPACE_LIMIT = 64 * 1024 * 1024
 THEMES = ("dark", "light")
 MODELS = {"GPT": "codex", "Claude": "claude"}
+# Package, sign-in and sign-out commands, and the variable that points each client at
+# Ghostlight's own sign-in folder so it stays separate from the user's terminal sign-in.
 SUBSCRIPTIONS = {
-    "GPT": ("OpenAI.Codex", ("login",)),
-    "Claude": ("Anthropic.ClaudeCode", ("auth", "login")),
+    "GPT": ("OpenAI.Codex", ("login",), ("logout",), "CODEX_HOME"),
+    "Claude": ("Anthropic.ClaudeCode", ("auth", "login"), ("auth", "logout"), "CLAUDE_CONFIG_DIR"),
 }
 SPEAKERS = (*MODELS, "Gemini")
 CONNECT_LOCKS = {name: Lock() for name in SPEAKERS}
@@ -139,12 +141,27 @@ def save_gemini_credential(key):
         raise ctypes.WinError(ctypes.get_last_error())
 
 
-def gemini_key():
+def delete_gemini_credential():
+    if os.name != "nt":
+        return
+    vault = ctypes.WinDLL("Advapi32", use_last_error=True)
+    vault.CredDeleteW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD)
+    vault.CredDeleteW.restype = wintypes.BOOL
+    if not vault.CredDeleteW(GEMINI_CREDENTIAL, CRED_TYPE_GENERIC, 0):
+        error = ctypes.get_last_error()
+        if error != ERROR_NOT_FOUND:
+            raise ctypes.WinError(error)
+
+
+def saved_gemini_key():
     try:
-        stored = read_gemini_credential()
+        return read_gemini_credential()
     except (OSError, UnicodeError):
-        stored = ""
-    return stored or os.environ.get("GEMINI_API_KEY", "").strip()
+        return ""
+
+
+def gemini_key():
+    return saved_gemini_key() or os.environ.get("GEMINI_API_KEY", "").strip()
 
 
 def valid_gemini_key(key):
@@ -193,47 +210,57 @@ def generate_gemini(key, prompt, timeout):
     raise ValueError("Gemini returned no text for this turn.")
 
 
-def provider_environment():
+def provider_environment(name, accounts):
+    """Return the client's environment, with its sign-in kept in Ghostlight's accounts folder."""
     env = os.environ.copy()
     env.pop("GEMINI_API_KEY", None)
     for key in list(env):
         if key.startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_", "CLAUDE_CODE_OAUTH_", "OPENAI_", "CODEX_API_", "CODEX_INTERNAL_")):
             del env[key]
+    for _, _, _, variable in SUBSCRIPTIONS.values():
+        env.pop(variable, None)
+    home = Path(accounts) / MODELS[name]
+    home.mkdir(parents=True, exist_ok=True)
+    env[SUBSCRIPTIONS[name][3]] = str(home)
     return env
 
 
-def subscription_signed_in(name, exe, options):
+def subscription_account(name, exe, options):
+    """Return the signed-in account's email ("" if the client does not report one), or None."""
     command = ["login", "status"] if name == "GPT" else ["auth", "status"]
     status = subprocess.run([exe, *command], timeout=20, stdin=subprocess.DEVNULL, **options)
     if status.returncode:
-        return False
+        return None
     if name == "GPT":
-        return "chatgpt" in (status.stdout + status.stderr).lower()
+        return "" if "chatgpt" in (status.stdout + status.stderr).lower() else None
     account = json.loads(status.stdout)
-    return account.get("loggedIn") and account.get("authMethod") == "claude.ai"
+    if account.get("loggedIn") and account.get("authMethod") == "claude.ai":
+        email = account.get("email")
+        return email if isinstance(email, str) else ""
+    return None
 
 
-def subscription_options(folder):
-    return dict(cwd=folder, env=provider_environment(), encoding="utf-8",
+def subscription_options(name, folder, accounts):
+    return dict(cwd=folder, env=provider_environment(name, accounts), encoding="utf-8",
                 errors="replace", capture_output=True,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
-def subscription_reply(turn, history):
+def subscription_reply(turn, history, accounts):
     name = turn["recipient"]
     exe = executable(name)
     if not exe:
         raise ValueError(f"Open Connect models to install and sign in to {name}.")
     prompt = chat_prompt(turn, history)
     with tempfile.TemporaryDirectory() as folder:
-        options = subscription_options(folder)
+        options = subscription_options(name, folder, accounts)
         if name == "GPT":
             args = ["-c", 'forced_login_method="chatgpt"', "-c", 'model_provider="openai"',
                     "exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "-"]
         else:
             args = ["-p", "--output-format", "text", "--tools", "", "--disallowedTools", "mcp__*",
                     "--no-session-persistence", "--restricted"]
-        if not subscription_signed_in(name, exe, options):
+        if subscription_account(name, exe, options) is None:
             raise ValueError(f"Open Connect models and sign in to {name} with your subscription account.")
         result = subprocess.run([exe, *args], input=prompt, timeout=180, **options)
     if result.returncode or not result.stdout.strip():
@@ -241,38 +268,60 @@ def subscription_reply(turn, history):
     return result.stdout.strip()
 
 
-def model_status(name):
+def model_status(name, accounts):
+    """Return the model's state, a message, and whether Ghostlight holds a sign-in it can remove."""
     if name == "Gemini":
-        key = gemini_key()
+        saved = saved_gemini_key()
+        key = saved or os.environ.get("GEMINI_API_KEY", "").strip()
         if not key:
-            return "missing", "API key needed"
+            return {"state": "missing", "message": "API key needed", "removable": False}
         if not valid_gemini_key(key):
-            return "error", "The configured key contains invalid characters."
+            return {"state": "error", "message": "The configured key contains invalid characters.",
+                    "removable": bool(saved)}
         try:
             gemini_request(key, timeout=12)
         except ValueError as exc:
-            return "error", str(exc)
-        return "ready", "Connected"
+            return {"state": "error", "message": str(exc), "removable": bool(saved)}
+        message = "Connected" if saved else "Connected with the GEMINI_API_KEY environment variable"
+        return {"state": "ready", "message": message, "removable": bool(saved)}
     exe = executable(name)
     if not exe:
-        return "missing", "Client installation and sign-in needed"
+        return {"state": "missing", "message": "Client installation and sign-in needed", "removable": False}
     try:
         with tempfile.TemporaryDirectory() as folder:
-            if subscription_signed_in(name, exe, subscription_options(folder)):
-                return "ready", "Connected"
+            email = subscription_account(name, exe, subscription_options(name, folder, accounts))
     except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
-        return "error", "Could not check sign-in. Try checking again."
-    return "sign-in", "Subscription sign-in needed"
+        return {"state": "error", "message": "Could not check sign-in. Try checking again.", "removable": False}
+    if email is None:
+        return {"state": "sign-in", "message": "Subscription sign-in needed", "removable": False}
+    return {"state": "ready", "message": f"Connected as {email}" if email else "Connected", "removable": True}
 
 
-def connect_subscription(name):
-    state, _ = model_status(name)
-    if state == "ready":
+def disconnect_subscription(name, accounts):
+    exe = executable(name)
+    if not exe:
         return
-    if state == "error":
+    logout = SUBSCRIPTIONS[name][2]
+    with tempfile.TemporaryDirectory() as folder:
+        # Not being signed in already counts as success, so the status check below decides.
+        subprocess.run([exe, *logout], timeout=60, stdin=subprocess.DEVNULL,
+                       **subscription_options(name, folder, accounts))
+    if model_status(name, accounts)["state"] == "ready":
+        raise ValueError(f"{name} is still signed in. Try again.")
+
+
+def connect_subscription(name, accounts, switch=False):
+    """Sign in. With switch, sign out of a connected account first so another one can be used."""
+    state = model_status(name, accounts)["state"]
+    if state == "ready":
+        if not switch:
+            return
+        disconnect_subscription(name, accounts)
+    elif state == "error":
         raise ValueError(f"Could not check the existing {name} sign-in. Use Check again to retry.")
-    package, login = SUBSCRIPTIONS[name]
-    options = dict(env=provider_environment(), creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+    package, login, _, _ = SUBSCRIPTIONS[name]
+    options = dict(env=provider_environment(name, accounts),
+                   creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
     with tempfile.TemporaryDirectory() as folder:
         exe = executable(name)
         if not exe:
@@ -287,7 +336,7 @@ def connect_subscription(name):
         if name == "GPT":
             login = ("-c", 'forced_login_method="chatgpt"', *login)
         result = subprocess.run([exe, *login], cwd=folder, timeout=300, **options)
-    if result.returncode or model_status(name)[0] != "ready":
+    if result.returncode or model_status(name, accounts)["state"] != "ready":
         raise ValueError(f"{name} sign-in did not finish. Try again with your subscription account.")
 
 
@@ -330,7 +379,7 @@ class Store:
         return theme if theme in THEMES else "dark"
 
 
-def make_reply(turn, history, live):
+def make_reply(turn, history, live, accounts):
     name = turn["recipient"]
     if not live:
         previous = next((m for m in reversed(history) if m["role"] == "user"), None)
@@ -342,7 +391,7 @@ def make_reply(turn, history, live):
         return f'Your message reached {name}. Switch speakers and ask a follow-up to see how the shared history travels.'
     if name == "Gemini":
         return gemini_reply(turn, history)
-    return subscription_reply(turn, history)
+    return subscription_reply(turn, history, accounts)
 
 
 
@@ -440,9 +489,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             saved = saved or {}
             self.send_json(200, {"revision": saved.get("revision", 0), "workspace": saved.get("workspace")})
         elif path.startswith("/api/models/") and self.server.live and path.rsplit("/", 1)[-1] in SPEAKERS:
-            name = path.rsplit("/", 1)[-1]
-            state, message = model_status(name)
-            self.send_json(200, {"state": state, "message": message})
+            self.send_json(200, model_status(path.rsplit("/", 1)[-1], self.server.accounts))
         elif path == "/":
             page = (ROOT / "index.html").read_text(encoding="utf-8")
             page = page.replace('data-theme="dark"', f'data-theme="{self.server.store.theme()}"', 1)
@@ -497,11 +544,12 @@ class ChatHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.check_request():
             return
-        if self.path.startswith("/api/connect/"):
-            name = self.path[len("/api/connect/"):]
-            if not self.server.live or name not in SPEAKERS:
-                return self.send_error(404)
-            return self.connect_model(name)
+        for prefix, change in (("/api/connect/", self.connect_model), ("/api/disconnect/", self.disconnect_model)):
+            if self.path.startswith(prefix):
+                name = self.path[len(prefix):]
+                if not self.server.live or name not in SPEAKERS:
+                    return self.send_error(404)
+                return change(name)
         if self.path != "/api/chat":
             return self.send_error(404)
         turn = self.read_json(1024 * 1024, "Start a new conversation to continue.")
@@ -517,7 +565,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             return self.send_json(400, {"error": str(exc)})
         try:
-            content = make_reply(turn, history, self.server.live)
+            content = make_reply(turn, history, self.server.live, self.server.accounts)
         except ValueError as exc:
             return self.send_json(502, {"error": str(exc)})
         except (OSError, subprocess.TimeoutExpired):
@@ -544,14 +592,33 @@ class ChatHandler(BaseHTTPRequestHandler):
                 except OSError:
                     return self.send_json(500, {"error": "Windows Credential Manager could not save the key."})
             else:
-                connect_subscription(name)
+                connect_subscription(name, self.server.accounts, switch=body.get("switch") is True)
         except ValueError as exc:
             return self.send_json(502, {"error": str(exc)})
         except (OSError, subprocess.TimeoutExpired):
             return self.send_json(502, {"error": f"{name} setup could not finish. Try again."})
         finally:
             lock.release()
-        self.send_json(200, {"state": "ready", "message": "Connected"})
+        self.send_json(200, model_status(name, self.server.accounts))
+
+    def disconnect_model(self, name):
+        if self.read_json(4096) is None:
+            return
+        lock = CONNECT_LOCKS[name]
+        if not lock.acquire(blocking=False):
+            return self.send_json(409, {"error": "A connection change is already in progress."})
+        try:
+            if name == "Gemini":
+                delete_gemini_credential()
+            else:
+                disconnect_subscription(name, self.server.accounts)
+        except ValueError as exc:
+            return self.send_json(502, {"error": str(exc)})
+        except (OSError, subprocess.TimeoutExpired):
+            return self.send_json(502, {"error": f"Could not sign out of {name}. Try again."})
+        finally:
+            lock.release()
+        self.send_json(200, model_status(name, self.server.accounts))
 
 
 def create_server(port=0, live=False, data_dir=None):
@@ -560,6 +627,8 @@ def create_server(port=0, live=False, data_dir=None):
     server.daemon_threads = True
     server.live = live
     server.store = Store(data_dir or default_data_dir())
+    # The GPT and Claude clients keep Ghostlight's sign-ins here, apart from the user's own.
+    server.accounts = server.store.folder / "accounts"
     server.token = secrets.token_urlsafe(32)
     server.launch_url = f"http://127.0.0.1:{server.server_port}/?token={server.token}"
     return server

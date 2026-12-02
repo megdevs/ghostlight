@@ -42,16 +42,28 @@
     <section class="provider" data-provider="GPT">
       <h3>GPT</h3>
       <p role="status">Checking…</p>
-      <button type="button" hidden>Sign in</button>
+      <div class="provider-actions">
+        <button type="button" data-action="connect" hidden>Sign in</button>
+        <button type="button" data-action="switch" hidden>Change account</button>
+        <button type="button" data-action="disconnect" hidden>Sign out</button>
+      </div>
     </section>
     <section class="provider" data-provider="Claude">
       <h3>Claude</h3>
       <p role="status">Checking…</p>
-      <button type="button" hidden>Sign in</button>
+      <div class="provider-actions">
+        <button type="button" data-action="connect" hidden>Sign in</button>
+        <button type="button" data-action="switch" hidden>Change account</button>
+        <button type="button" data-action="disconnect" hidden>Sign out</button>
+      </div>
     </section>
     <section class="provider" data-provider="Gemini">
       <h3>Gemini</h3>
       <p role="status">Checking…</p>
+      <div class="provider-actions">
+        <button type="button" data-action="switch" hidden>Replace key</button>
+        <button type="button" data-action="disconnect" hidden>Remove key</button>
+      </div>
       <form id="gemini-setup" autocomplete="off" hidden>
         <a href="https://aistudio.google.com/api-keys" target="_blank" rel="noopener noreferrer">Get a Gemini key</a>
         <label for="gemini-key">Paste key</label>
