@@ -2,6 +2,8 @@
 
 Extract the whole archive and double-click **Ghostlight.exe**. Ghostlight opens in its own window, and closing the window stops it. Opening Ghostlight.exe again while it is running brings the existing window to the front. Nothing else needs to be installed. Ghostlight uses the Microsoft Edge WebView2 Runtime, which is included with Windows 11 and current versions of Windows 10. Windows Package Manager is used when Ghostlight needs to install a provider client.
 
+If Ghostlight says Windows blocked some of its files, delete the extracted folder, right-click the downloaded ZIP, choose **Properties**, tick **Unblock**, select **OK** and extract it again. Ghostlight normally clears this download mark itself, but cannot when its folder is read-only. Ghostlight also needs .NET Framework 4.7.2 or later, which Windows 10 (version 1803 or later) and Windows 11 include.
+
 ## Connect models
 
 Ghostlight checks for existing connections on launch and opens **Connect models** when a provider needs setup. You can start chatting as soon as one provider is connected. Select **Done** to close the panel and use **Connect models** in the workspace header to return later.
